@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 
-	"boot.dev/linko/internal/middlewares"
 	"boot.dev/linko/internal/store"
 )
 
@@ -25,7 +24,7 @@ func newServer(store store.Store, port int, cancel context.CancelFunc, logger *s
 
 	srv := &http.Server{
 		Addr:    fmt.Sprintf(":%d", port),
-		Handler: middlewares.RequestLogger(logger)(mux),
+		Handler: requestLogger(logger)(mux),
 	}
 
 	s := &server{
