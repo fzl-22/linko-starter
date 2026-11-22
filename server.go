@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -17,10 +17,10 @@ type server struct {
 	httpServer *http.Server
 	store      store.Store
 	cancel     context.CancelFunc
-	logger     *log.Logger
+	logger     *slog.Logger
 }
 
-func newServer(store store.Store, port int, cancel context.CancelFunc, logger *log.Logger) *server {
+func newServer(store store.Store, port int, cancel context.CancelFunc, logger *slog.Logger) *server {
 	mux := http.NewServeMux()
 
 	srv := &http.Server{
@@ -32,6 +32,7 @@ func newServer(store store.Store, port int, cancel context.CancelFunc, logger *l
 		httpServer: srv,
 		store:      store,
 		cancel:     cancel,
+		logger:     logger,
 	}
 
 	mux.HandleFunc("GET /", s.handlerIndex)
@@ -55,7 +56,7 @@ func (s *server) start() error {
 	}
 
 	addr := (ln.Addr()).(*net.TCPAddr)
-	s.logger.Printf("Linko is running on http://localhost:%d", addr.Port)
+	s.logger.Debug(fmt.Sprintf("Linko is running on http://localhost:%d", addr.Port))
 	return nil
 }
 
