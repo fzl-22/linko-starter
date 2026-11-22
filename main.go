@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	pkgerr "github.com/pkg/errors"
+
+	"boot.dev/linko/internal/linkoerr"
 	"boot.dev/linko/internal/store"
 )
 
@@ -31,7 +35,8 @@ type closeFunc func() error
 
 func initializeLogger(logFile string) (*slog.Logger, closeFunc, error) {
 	debugHandler := slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{
-		Level: slog.LevelDebug,
+		Level:       slog.LevelDebug,
+		ReplaceAttr: replaceAttr,
 	})
 	if len(logFile) > 0 {
 		file, err := os.OpenFile(logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
@@ -46,7 +51,8 @@ func initializeLogger(logFile string) (*slog.Logger, closeFunc, error) {
 		}
 
 		infoHandler := slog.NewJSONHandler(bufferedFile, &slog.HandlerOptions{
-			Level: slog.LevelInfo,
+			Level:       slog.LevelInfo,
+			ReplaceAttr: replaceAttr,
 		})
 
 		multiHandler := slog.NewMultiHandler(
@@ -60,6 +66,52 @@ func initializeLogger(logFile string) (*slog.Logger, closeFunc, error) {
 		return nil
 	}
 	return slog.New(debugHandler), closeFunc, nil
+}
+
+type stackTracer interface {
+	error
+	StackTrace() pkgerr.StackTrace
+}
+
+func errorAttrs(err error) []slog.Attr {
+	attrs := []slog.Attr{
+		slog.String("message", err.Error()),
+	}
+	if stackErr, ok := errors.AsType[stackTracer](err); ok {
+		attrs = append(attrs, slog.String("stack_trace", fmt.Sprintf("%+v",
+			stackErr.StackTrace())))
+	}
+	attrs = append(attrs, linkoerr.Attrs(err)...)
+	return attrs
+}
+
+type multiError interface {
+	error
+	Unwrap() []error
+}
+
+func replaceAttr(groups []string, a slog.Attr) slog.Attr {
+	if a.Key != "error" {
+		return a
+	}
+	err, ok := a.Value.Any().(error)
+	if !ok {
+		return a
+	}
+
+	if multiErr, ok := errors.AsType[multiError](err); ok {
+		unwrapped := multiErr.Unwrap()
+		groupAttrs := make([]slog.Attr, 0, len(unwrapped))
+		for i, subErr := range unwrapped {
+			groupAttrs = append(groupAttrs, slog.GroupAttrs(
+				fmt.Sprintf("error_%d", i+1),
+				errorAttrs(subErr)...,
+			))
+		}
+		return slog.GroupAttrs("errors", groupAttrs...)
+	}
+
+	return slog.GroupAttrs("error", errorAttrs(err)...)
 }
 
 func run(ctx context.Context, cancel context.CancelFunc, httpPort int, dataDir string) int {
