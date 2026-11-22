@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"os"
 
+	"boot.dev/linko/internal/middlewares"
 	"boot.dev/linko/internal/store"
 )
 
@@ -15,14 +17,15 @@ type server struct {
 	httpServer *http.Server
 	store      store.Store
 	cancel     context.CancelFunc
+	logger     *log.Logger
 }
 
-func newServer(store store.Store, port int, cancel context.CancelFunc) *server {
+func newServer(store store.Store, port int, cancel context.CancelFunc, logger *log.Logger) *server {
 	mux := http.NewServeMux()
 
 	srv := &http.Server{
 		Addr:    fmt.Sprintf(":%d", port),
-		Handler: mux,
+		Handler: middlewares.RequestLogger(logger)(mux),
 	}
 
 	s := &server{
@@ -50,6 +53,9 @@ func (s *server) start() error {
 	if err := s.httpServer.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+
+	addr := (ln.Addr()).(*net.TCPAddr)
+	s.logger.Printf("Linko is running on http://localhost:%d", addr.Port)
 	return nil
 }
 
