@@ -73,7 +73,7 @@ func (s *server) handlerRedirect(w http.ResponseWriter, r *http.Request) {
 			httpError(r.Context(), w, http.StatusNotFound, errors.New("not found"))
 		} else {
 			s.logger.Info("failed to lookup URL", slog.Any("error", err))
-			httpError(r.Context(), w, http.StatusInternalServerError, fmt.Errorf("internal server error", w))
+			httpError(r.Context(), w, http.StatusInternalServerError, fmt.Errorf("internal server error: %w", w))
 		}
 		return
 	}
