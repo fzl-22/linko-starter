@@ -1,0 +1,91 @@
+package middleware
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gofiber/fiber/v3"
+)
+
+func TestRedactIP(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"192.0.2.1:1234", "192.0.2.x"},
+		{"127.0.0.1", "127.0.0.x"},
+		{"[::1]:8899", "::x"},
+		{"2001:db8::1", "2001:db8::x"},
+	}
+
+	for _, tc := range tests {
+		if got := RedactIP(tc.input); got != tc.want {
+			t.Errorf("RedactIP(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
+func TestRequestLoggerAndHTTPError(t *testing.T) {
+	logBuf := &bytes.Buffer{}
+	logger := slog.New(slog.NewJSONHandler(logBuf, nil))
+
+	app := fiber.New()
+	app.Use(RequestID())
+	app.Use(RequestLogger(logger))
+
+	app.Get("/api/stats", func(c fiber.Ctx) error {
+		return c.Status(fiber.StatusOK).SendString(`{"redirects":1}`)
+	})
+	app.Get("/secret", func(c fiber.Ctx) error {
+		return HTTPError(c, fiber.StatusInternalServerError, errors.New("db password leaked"))
+	})
+	app.Get("/bad", func(c fiber.Ctx) error {
+		return HTTPError(c, fiber.StatusBadRequest, errors.New("missing url parameter"))
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
+	req.Header.Set(RequestIDHeader, "REQ-123")
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatalf("app.Test failed: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if got := resp.Header.Get(RequestIDHeader); got != "REQ-123" {
+		t.Errorf("X-Request-ID = %q, want REQ-123", got)
+	}
+	if !strings.Contains(logBuf.String(), `"request_id":"REQ-123"`) {
+		t.Errorf("expected request_id in log, got %s", logBuf.String())
+	}
+
+	// Verify 500 masks internal error in response body while logging it
+	logBuf.Reset()
+	resp500, err := app.Test(httptest.NewRequest(http.MethodGet, "/secret", nil))
+	if err != nil {
+		t.Fatalf("app.Test /secret failed: %v", err)
+	}
+	body500, _ := io.ReadAll(resp500.Body)
+	if strings.TrimSpace(string(body500)) != "Internal Server Error" {
+		t.Errorf("500 body = %q, want %q", string(body500), "Internal Server Error")
+	}
+	if !strings.Contains(logBuf.String(), "db password leaked") {
+		t.Errorf("expected raw error in log context, got %s", logBuf.String())
+	}
+
+	// Verify 400 preserves original error message
+	resp400, err := app.Test(httptest.NewRequest(http.MethodGet, "/bad", nil))
+	if err != nil {
+		t.Fatalf("app.Test /bad failed: %v", err)
+	}
+	body400, _ := io.ReadAll(resp400.Body)
+	if strings.TrimSpace(string(body400)) != "missing url parameter" {
+		t.Errorf("400 body = %q, want %q", string(body400), "missing url parameter")
+	}
+}
