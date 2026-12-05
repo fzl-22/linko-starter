@@ -43,10 +43,12 @@ web/                                      # Embedded frontend UI (index.html)
 
 ## Quick Start
 
-1. **Start infrastructure (PostgreSQL 18, Prometheus, Grafana):**
+1. **Start the stack (PostgreSQL 18, Linko, Prometheus, Grafana):**
    ```sh
    make docker-up
    ```
+
+   `docker compose up` builds the Linko image from the `Dockerfile` and starts it on `http://localhost:8899`. Add your `NEW_RELIC_LICENSE_KEY` to `.env` to enable New Relic (the app still runs without it, with tracing disabled).
 
 2. **Run database migrations (also runs automatically on startup with advisory locking):**
    ```sh
@@ -64,13 +66,30 @@ web/                                      # Embedded frontend UI (index.html)
    make test
    ```
 
-5. **Build and run Linko (traces → New Relic):**
+5. **Build and run Linko natively (traces → New Relic):**
    ```sh
    cp .env.example .env # optional; add your NEW_RELIC_LICENSE_KEY there
    make run
    ```
 
    See [Tracing with New Relic](#tracing-with-new-relic) for details.
+
+## Run with Docker
+
+The `Dockerfile` is a multi-stage build: a `golang:1.27-alpine` builder produces a static binary (`CGO_ENABLED=0`), and the runtime image is a minimal Alpine with CA certificates (needed for the New Relic agent's HTTPS ingest) running as a non-root user.
+
+The Linko service in `docker-compose.yaml` reads your `.env` (optional; `required: false`), overrides `DB_HOST`/`DB_PORT`/`PORT` for the compose network, waits for Postgres to be healthy, and exposes the app on `http://localhost:8899`. Its Docker healthcheck hits `GET /healthz`.
+
+`stop_grace_period` is set to `15s` — keep it above `SHUTDOWN_TIMEOUT` so graceful shutdown and the New Relic flush finish before Docker sends SIGKILL. Prometheus scrapes the app at `linko:8899` inside the compose network.
+
+> OS-level log collection via a `newrelic-infra` sidecar is not included in this stack. App-level logs go to New Relic Logs through the Go agent (`NEW_RELIC_APP_LOG_FORWARDING_ENABLED`).
+
+To rebuild and restart just the app:
+
+```sh
+docker compose up -d --build linko
+docker compose logs -f linko
+```
 
 ## Configuration
 
