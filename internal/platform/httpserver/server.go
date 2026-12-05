@@ -42,11 +42,13 @@ func New(cfg ServerConfig) *Server {
 	app.Use(middleware.RequestLogger(cfg.Logger))
 	// The New Relic middleware starts a transaction per request and puts it in
 	// the request context (via newrelic.NewContext), where handlers and
-	// repositories pick it up with newrelic.FromContext. It is only registered
-	// when an application exists (i.e. NEW_RELIC_LICENSE_KEY is set), because
-	// the plugin panics when built with an empty license key.
+	// repositories pick it up with newrelic.FromContext. Probe and scrape
+	// endpoints are skipped so they don't skew APM metrics or burn quota.
 	if cfg.NewRelic != nil {
-		app.Use(newrelicmw.New(newrelicmw.Config{Application: cfg.NewRelic}))
+		app.Use(newrelicmw.New(newrelicmw.Config{
+			Application: cfg.NewRelic,
+			Next:        shouldSkipNewRelic,
+		}))
 	}
 
 	for _, mod := range cfg.Modules {
@@ -57,6 +59,15 @@ func New(cfg ServerConfig) *Server {
 		app:    app,
 		port:   cfg.Port,
 		logger: cfg.Logger,
+	}
+}
+
+func shouldSkipNewRelic(c fiber.Ctx) bool {
+	switch c.Path() {
+	case "/healthz", "/readyz", "/metrics":
+		return true
+	default:
+		return false
 	}
 }
 

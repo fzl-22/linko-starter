@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/newrelic/go-agent/v3/newrelic"
 
 	"boot.dev/linko/internal/modules/url/domain"
 )
+
+const defaultDestinationTimeout = 10 * time.Second
 
 type HTTPDestinationChecker struct {
 	client *http.Client
@@ -17,7 +20,13 @@ type HTTPDestinationChecker struct {
 
 func NewHTTPDestinationChecker() domain.DestinationChecker {
 	return &HTTPDestinationChecker{
-		client: &http.Client{},
+		// newrelic.NewRoundTripper automatically starts an ExternalSegment,
+		// injects distributed-tracing headers, records resp.StatusCode via
+		// seg.Response, and ends the segment when a Transaction is in ctx.
+		client: &http.Client{
+			Timeout:   defaultDestinationTimeout,
+			Transport: newrelic.NewRoundTripper(nil),
+		},
 	}
 }
 
@@ -25,13 +34,6 @@ func (c *HTTPDestinationChecker) Verify(ctx context.Context, targetURL string) e
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Record the outbound call as an external segment and inject New Relic
-	// distributed-tracing headers so downstream services can link their
-	// transactions to the same trace.
-	if txn := newrelic.FromContext(ctx); txn != nil {
-		defer newrelic.StartExternalSegment(txn, req).End()
 	}
 
 	resp, err := c.client.Do(req)

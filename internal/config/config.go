@@ -36,8 +36,11 @@ const (
 	DefaultNewRelicAIMonitoringEnabled                  = false
 	DefaultNewRelicCustomInsightsEventsMaxSamplesStored = 10000
 
-	MinPort = 1
-	MaxPort = 65535
+	MinPort                                = 1
+	MaxPort                                = 65535
+	NewRelicLicenseKeyLength               = 40
+	MaxNewRelicAppNameRollups              = 3
+	MaxNewRelicCustomInsightsEventsSamples = 100000
 )
 
 var allowedEnvs = []string{"development", "staging", "production", "test"}
@@ -275,6 +278,30 @@ func (c Config) Validate() error {
 
 	if c.ShutdownTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("SHUTDOWN_TIMEOUT must be > 0, got %s", c.ShutdownTimeout))
+	}
+
+	if c.NewRelicLicenseKey != "" {
+		if containsControlChar(c.NewRelicLicenseKey) {
+			errs = append(errs, errors.New("NEW_RELIC_LICENSE_KEY must not contain control characters"))
+		}
+		if len(c.NewRelicLicenseKey) != NewRelicLicenseKeyLength {
+			errs = append(errs, fmt.Errorf("NEW_RELIC_LICENSE_KEY must be %d characters when set, got %d", NewRelicLicenseKeyLength, len(c.NewRelicLicenseKey)))
+		}
+	}
+
+	if containsControlChar(c.NewRelicAppName) {
+		errs = append(errs, errors.New("NEW_RELIC_APP_NAME must not contain control characters"))
+	}
+	if strings.Count(c.NewRelicAppName, ";") >= MaxNewRelicAppNameRollups {
+		errs = append(errs, fmt.Errorf("NEW_RELIC_APP_NAME may contain at most %d rollup application names", MaxNewRelicAppNameRollups))
+	}
+
+	if c.NewRelicCustomInsightsEventsMaxSamplesStored < 0 || c.NewRelicCustomInsightsEventsMaxSamplesStored > MaxNewRelicCustomInsightsEventsSamples {
+		errs = append(errs, fmt.Errorf(
+			"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED must be between 0 and %d, got %d",
+			MaxNewRelicCustomInsightsEventsSamples,
+			c.NewRelicCustomInsightsEventsMaxSamplesStored,
+		))
 	}
 
 	if err := validateLogFile(c.LogFile); err != nil {

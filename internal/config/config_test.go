@@ -98,6 +98,7 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	}
 
 	// Environment variables override defaults, and CLI flags override environment variables.
+	const testNRLicenseKey = "0123456789abcdef0123456789abcdef01234567"
 	t.Setenv("PORT", "9091")
 	t.Setenv("ENV", "production")
 	t.Setenv("AUTO_MIGRATE", "false")
@@ -112,7 +113,7 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	t.Setenv("DB_MAX_IDLE_CONNS", "20")
 	t.Setenv("DB_CONN_MAX_LIFETIME", "15m")
 	t.Setenv("SHUTDOWN_TIMEOUT", "8s")
-	t.Setenv("NEW_RELIC_LICENSE_KEY", "nr-license-abc")
+	t.Setenv("NEW_RELIC_LICENSE_KEY", testNRLicenseKey)
 	t.Setenv("NEW_RELIC_APP_NAME", "linko-api")
 	t.Setenv("NEW_RELIC_APP_LOG_FORWARDING_ENABLED", "false")
 	t.Setenv("NEW_RELIC_AI_MONITORING_ENABLED", "true")
@@ -167,8 +168,8 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	if cfgEnv.ShutdownTimeout != 8*time.Second {
 		t.Errorf("ShutdownTimeout = %s, want 8s", cfgEnv.ShutdownTimeout)
 	}
-	if cfgEnv.NewRelicLicenseKey != "nr-license-abc" {
-		t.Errorf("NewRelicLicenseKey = %q, want nr-license-abc", cfgEnv.NewRelicLicenseKey)
+	if cfgEnv.NewRelicLicenseKey != testNRLicenseKey {
+		t.Errorf("NewRelicLicenseKey = %q, want %q", cfgEnv.NewRelicLicenseKey, testNRLicenseKey)
 	}
 	if cfgEnv.NewRelicAppName != "linko-api" {
 		t.Errorf("NewRelicAppName = %q, want linko-api", cfgEnv.NewRelicAppName)
@@ -378,6 +379,26 @@ func TestConfigValidationErrors(t *testing.T) {
 			name:       "shutdown timeout <= 0",
 			env:        map[string]string{"SHUTDOWN_TIMEOUT": "0s"},
 			wantErrSub: "SHUTDOWN_TIMEOUT must be > 0",
+		},
+		{
+			name:       "new relic license key wrong length",
+			env:        map[string]string{"NEW_RELIC_LICENSE_KEY": "too-short"},
+			wantErrSub: "NEW_RELIC_LICENSE_KEY must be 40 characters when set",
+		},
+		{
+			name:       "new relic app name too many rollups",
+			env:        map[string]string{"NEW_RELIC_APP_NAME": "a;b;c;d"},
+			wantErrSub: "NEW_RELIC_APP_NAME may contain at most 3 rollup application names",
+		},
+		{
+			name:       "new relic max samples negative",
+			env:        map[string]string{"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED": "-1"},
+			wantErrSub: "NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED must be between 0 and 100000",
+		},
+		{
+			name:       "new relic max samples above cap",
+			env:        map[string]string{"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED": "100001"},
+			wantErrSub: "NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED must be between 0 and 100000",
 		},
 		{
 			name:       "log file points to existing directory",

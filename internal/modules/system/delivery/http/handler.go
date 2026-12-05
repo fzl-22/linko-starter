@@ -72,7 +72,7 @@ func (h *Handler) Shutdown(c fiber.Ctx) error {
 // Healthz reports liveness. It returns 200 as long as the process is running.
 func (h *Handler) Healthz(c fiber.Ctx) error {
 	if txn := newrelic.FromContext(c.Context()); txn != nil {
-		defer txn.StartSegment("handler.healthz").End()
+		txn.Ignore()
 	}
 
 	return c.SendStatus(fiber.StatusOK)
@@ -82,7 +82,7 @@ func (h *Handler) Healthz(c fiber.Ctx) error {
 // balancers and orchestrators stop routing traffic before the server goes down.
 func (h *Handler) Readyz(c fiber.Ctx) error {
 	if txn := newrelic.FromContext(c.Context()); txn != nil {
-		defer txn.StartSegment("handler.readyz").End()
+		txn.Ignore()
 	}
 
 	if h.ready == nil || h.ready.Load() {

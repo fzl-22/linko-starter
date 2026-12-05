@@ -6,7 +6,6 @@ import (
 	"log/slog"
 
 	"github.com/google/uuid"
-	"github.com/newrelic/go-agent/v3/newrelic"
 	"gorm.io/gorm"
 
 	"boot.dev/linko/internal/modules/url/domain"
@@ -36,10 +35,6 @@ func NewPostgresStatsRepository(db *gorm.DB) domain.StatsRepository {
 }
 
 func (r *PostgresStatsRepository) RecordRedirect(ctx context.Context, shortCode string, bytesSaved int64) error {
-	if txn := newrelic.FromContext(ctx); txn != nil {
-		defer txn.StartSegment("repo.stats.record_redirect").End()
-	}
-
 	event := RedirectEventModel{
 		ShortCode:  shortCode,
 		BytesSaved: bytesSaved,
@@ -54,10 +49,6 @@ func (r *PostgresStatsRepository) RecordRedirect(ctx context.Context, shortCode 
 }
 
 func (r *PostgresStatsRepository) GetStats(ctx context.Context) (domain.RedirectStats, error) {
-	if txn := newrelic.FromContext(ctx); txn != nil {
-		defer txn.StartSegment("repo.stats.get").End()
-	}
-
 	var result struct {
 		Redirects  int64 `gorm:"column:redirects"`
 		BytesSaved int64 `gorm:"column:bytes_saved"`

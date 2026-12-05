@@ -16,7 +16,7 @@ internal/
     audit/                                # Shared UUID audit fields & GORM audit columns
     errattr/                              # Generic structured slog.Attr error wrapper
   platform/                               # Shared cross-cutting infrastructure
-    database/                             # GORM Postgres connector & Goose migrator (with advisory lock)
+    database/                             # GORM Postgres connector (with New Relic datastore callbacks) & Goose migrator
     httpserver/                           # GoFiber v3 server + global middlewares (metrics, request ID, slog, New Relic)
     observability/                        # Structured slog logger (tint + lumberjack) & New Relic agent setup
     security/                             # Bcrypt password hasher (with New Relic + stack trace)
@@ -33,9 +33,9 @@ internal/
       repository/                         # PostgresShortURLRepository, PostgresStatsRepository & HTTPDestinationChecker
       delivery/http/                      # /api/shorten, /api/urls, /api/stats, /:shortCode handlers
       module.go                           # Module DI constructor & RouteRegistrar
-	    system/                               # UI, metrics, health, & debug diagnostics module
-	      delivery/http/                      # /, /metrics, /healthz, /readyz, /debug/shutdown, /debug/pprof/* handlers
-	      module.go                           # Module DI constructor & RouteRegistrar
+    system/                               # UI, metrics, health, & debug diagnostics module
+      delivery/http/                      # /, /metrics, /healthz, /readyz, /debug/shutdown, /debug/pprof/* handlers
+      module.go                           # Module DI constructor & RouteRegistrar
 migrations/                               # Timestamped SQL migrations managed by Goose
 scripts/                                  # Helper load/testing scripts (e.g. spamredirect.sh)
 web/                                      # Embedded frontend UI (index.html)
@@ -105,11 +105,11 @@ Linko is configured via environment variables, a `.env` file, or CLI flags (in t
 | `DB_NAME` | `linko` | PostgreSQL database name |
 | `ENV` | `development` | Runtime environment (`development`, `staging`, `production`, `test`) |
 | `SHUTDOWN_TIMEOUT` | `10s` | **Single shared deadline** for graceful shutdown (server drain + trace flush). Keep it below Docker's default `docker stop` SIGKILL window (`--time=10`), or extend the window with e.g. `docker stop --time=15`. |
-| `NEW_RELIC_LICENSE_KEY` | *(empty)* | New Relic ingest API key. When empty, Linko starts with tracing disabled. |
-| `NEW_RELIC_APP_NAME` | `linko` | Application name shown in the New Relic UI. |
+| `NEW_RELIC_LICENSE_KEY` | *(empty)* | 40-character New Relic ingest API key. When empty, Linko starts with tracing disabled. |
+| `NEW_RELIC_APP_NAME` | `linko` | Application name shown in the New Relic UI (up to 3 `;`-separated rollup names). |
 | `NEW_RELIC_APP_LOG_FORWARDING_ENABLED` | `true` | Forward application logs to New Relic Logs. |
 | `NEW_RELIC_AI_MONITORING_ENABLED` | `false` | Collect AI (LLM) monitoring events. |
-| `NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED` | `10000` | Max custom events buffered per harvest cycle. |
+| `NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED` | `10000` | Max custom events buffered per harvest cycle (`0`–`100000`). |
 | `AUTO_MIGRATE` | `true` | Run Goose migrations on startup |
 
 ## Tracing with New Relic
@@ -120,7 +120,7 @@ The agent settings below are read into Linko's config like every other setting (
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `NEW_RELIC_LICENSE_KEY` | *(empty)* | Ingest API key. **Required** for tracing; when empty Linko starts with tracing disabled. |
+| `NEW_RELIC_LICENSE_KEY` | *(empty)* | 40-character ingest API key. **Required** for tracing; when empty Linko starts with tracing disabled. |
 | `NEW_RELIC_APP_NAME` | `linko` | Application name shown in the New Relic UI. |
 | `NEW_RELIC_APP_LOG_FORWARDING_ENABLED` | `true` | Forward application logs to New Relic Logs. |
 | `NEW_RELIC_AI_MONITORING_ENABLED` | `false` | Collect AI (LLM) monitoring events (e.g. from LangChain/OpenAI instrumentation). |
@@ -140,7 +140,7 @@ make run
 
 Notes:
 
-- The fiber plugin middleware starts a **transaction per HTTP request** and records it under the route (e.g. `GET /api/urls`). Each handler and repository instruments its work with **segments** (`handler.*`, `repo.*`, `auth.validate_password`), and outbound destination checks are recorded as **external segments** with distributed-tracing headers injected.
+- The fiber plugin middleware starts a **transaction per HTTP request** (skipping `/healthz`, `/readyz`, and `/metrics` probes). Handlers and auth instrument work with **segments** (`handler.*`, `auth.validate_password`), GORM queries are recorded automatically as Postgres **datastore segments** (with table, operation, parameterized SQL, and DB instance details), `5xx` errors report root-cause stack traces and redacted attributes via `NoticeError`, and outbound destination checks use `newrelic.NewRoundTripper` for **external segments** with distributed-tracing headers and upstream status codes.
 - Trace data leaves your machine to New Relic's cloud, with retention bounded by your plan.
 
 ## Health & Readiness

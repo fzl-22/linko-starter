@@ -11,7 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
+	"github.com/newrelic/go-agent/v3/newrelic"
 
 	"boot.dev/linko/internal/modules/system"
 	urlmodule "boot.dev/linko/internal/modules/url"
@@ -64,19 +66,53 @@ func (f *fakeURLUC) GetStats(_ context.Context) (urldomain.RedirectStats, error)
 	return urldomain.RedirectStats{Redirects: 3, BytesSaved: 42}, nil
 }
 
+type txProbeModule struct {
+	sawTxnOnHealthz atomic.Bool
+	sawTxnOnIndex   atomic.Bool
+}
+
+func (m *txProbeModule) RegisterRoutes(app *fiber.App) {
+	app.Use(func(c fiber.Ctx) error {
+		hasTxn := newrelic.FromContext(c.Context()) != nil
+		switch c.Path() {
+		case "/healthz", "/readyz", "/metrics":
+			if hasTxn {
+				m.sawTxnOnHealthz.Store(true)
+			}
+		case "/":
+			if hasTxn {
+				m.sawTxnOnIndex.Store(true)
+			}
+		}
+		return c.Next()
+	})
+}
+
 func TestServerModulesIntegration(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	urlUC := &fakeURLUC{urls: make(map[string]string)}
 
+	nrApp, err := newrelic.NewApplication(
+		newrelic.ConfigAppName("linko-test"),
+		newrelic.ConfigLicense("0123456789abcdef0123456789abcdef01234567"),
+		newrelic.ConfigEnabled(false),
+	)
+	if err != nil {
+		t.Fatalf("newrelic.NewApplication: %v", err)
+	}
+
 	var shutdownCalled atomic.Bool
+	probeMod := &txProbeModule{}
 	userMod := usermodule.NewModuleFromUsecase(fakeAuthUC{})
 	systemMod := system.NewModule("development", func() { shutdownCalled.Store(true) }, userMod.AuthMiddleware)
 	urlMod := urlmodule.NewModuleFromUsecase(urlUC, userMod.AuthMiddleware)
 
 	srv := httpserver.New(httpserver.ServerConfig{
-		Port:   0,
-		Logger: logger,
+		Port:     0,
+		Logger:   logger,
+		NewRelic: nrApp,
 		Modules: []httpserver.RouteRegistrar{
+			probeMod,
 			systemMod,
 			userMod,
 			urlMod,
@@ -90,6 +126,9 @@ func TestServerModulesIntegration(t *testing.T) {
 	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/", nil))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET / status=%v err=%v", resp.StatusCode, err)
+	}
+	if !probeMod.sawTxnOnIndex.Load() {
+		t.Error("expected New Relic transaction on GET /")
 	}
 
 	// 2. GET /metrics
@@ -106,6 +145,9 @@ func TestServerModulesIntegration(t *testing.T) {
 	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /readyz status=%v err=%v", resp.StatusCode, err)
+	}
+	if probeMod.sawTxnOnHealthz.Load() {
+		t.Error("expected /healthz, /readyz, and /metrics to skip New Relic transactions")
 	}
 
 	// 3. POST /api/login unauthorized vs authorized

@@ -11,6 +11,10 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/newrelic/go-agent/v3/newrelic"
+	pkgerr "github.com/pkg/errors"
+
+	"boot.dev/linko/internal/pkg/errattr"
 )
 
 func TestRedactIP(t *testing.T) {
@@ -35,15 +39,35 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 	logBuf := &bytes.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(logBuf, nil))
 
+	nrApp, err := newrelic.NewApplication(
+		newrelic.ConfigAppName("linko-test"),
+		newrelic.ConfigLicense("0123456789abcdef0123456789abcdef01234567"),
+		newrelic.ConfigEnabled(false),
+	)
+	if err != nil {
+		t.Fatalf("newrelic.NewApplication failed: %v", err)
+	}
+
 	app := fiber.New()
 	app.Use(RequestID())
 	app.Use(RequestLogger(logger))
+	app.Use(func(c fiber.Ctx) error {
+		txn := nrApp.StartTransaction(c.Method() + " " + c.Path())
+		defer txn.End()
+		c.SetContext(newrelic.NewContext(c.Context(), txn))
+		return c.Next()
+	})
 
 	app.Get("/api/stats", func(c fiber.Ctx) error {
 		return c.Status(fiber.StatusOK).SendString(`{"redirects":1}`)
 	})
 	app.Get("/secret", func(c fiber.Ctx) error {
-		return HTTPError(c, fiber.StatusInternalServerError, errors.New("db password leaked"))
+		wrapped := errattr.WithAttrs(
+			pkgerr.WithStack(errors.New("db password leaked")),
+			slog.String("short_code", "ABC123"),
+			slog.String("user", "frodo"),
+		)
+		return HTTPError(c, fiber.StatusInternalServerError, wrapped)
 	})
 	app.Get("/bad", func(c fiber.Ctx) error {
 		return HTTPError(c, fiber.StatusBadRequest, errors.New("missing url parameter"))
@@ -87,5 +111,33 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 	body400, _ := io.ReadAll(resp400.Body)
 	if strings.TrimSpace(string(body400)) != "missing url parameter" {
 		t.Errorf("400 body = %q, want %q", string(body400), "missing url parameter")
+	}
+}
+
+func TestToNewRelicError(t *testing.T) {
+	baseErr := errors.New("bcrypt hash invalid")
+	wrapped := errattr.WithAttrs(
+		pkgerr.WithStack(baseErr),
+		slog.String("short_code", "XYZ789"),
+		slog.String("user", "frodo"),
+		slog.String("password", "s3cret"),
+	)
+
+	nrErr := toNewRelicError(wrapped)
+	if nrErr.Error() != "bcrypt hash invalid" {
+		t.Errorf("Message = %q, want %q", nrErr.Error(), "bcrypt hash invalid")
+	}
+	if len(nrErr.StackTrace()) == 0 {
+		t.Error("expected non-empty StackTrace converted from pkg/errors")
+	}
+	attrs := nrErr.ErrorAttributes()
+	if got := attrs["short_code"]; got != "XYZ789" {
+		t.Errorf("short_code attr = %v, want XYZ789", got)
+	}
+	if got := attrs["user"]; got != "[REDACTED]" {
+		t.Errorf("user attr = %v, want [REDACTED]", got)
+	}
+	if got := attrs["password"]; got != "[REDACTED]" {
+		t.Errorf("password attr = %v, want [REDACTED]", got)
 	}
 }

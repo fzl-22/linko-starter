@@ -7,7 +7,6 @@ import (
 	"log/slog"
 
 	"github.com/google/uuid"
-	"github.com/newrelic/go-agent/v3/newrelic"
 	"gorm.io/gorm"
 
 	"boot.dev/linko/internal/modules/user/domain"
@@ -37,10 +36,6 @@ func NewPostgresUserRepository(db *gorm.DB) domain.UserRepository {
 }
 
 func (r *PostgresUserRepository) GetByUsername(ctx context.Context, username string) (*domain.User, error) {
-	if txn := newrelic.FromContext(ctx); txn != nil {
-		defer txn.StartSegment("repo.user.get_by_username").End()
-	}
-
 	var model UserModel
 	err := r.db.WithContext(ctx).Where("username = ?", username).First(&model).Error
 	if err != nil {

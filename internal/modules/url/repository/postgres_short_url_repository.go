@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/newrelic/go-agent/v3/newrelic"
 	"gorm.io/gorm"
 
 	"boot.dev/linko/internal/modules/url/domain"
@@ -38,10 +37,6 @@ func NewPostgresShortURLRepository(db *gorm.DB) domain.ShortURLRepository {
 }
 
 func (r *PostgresShortURLRepository) Create(ctx context.Context, shortURL *domain.ShortURL) error {
-	if txn := newrelic.FromContext(ctx); txn != nil {
-		defer txn.StartSegment("repo.short_url.create").End()
-	}
-
 	actor := audit.CloneUUID(shortURL.CreatedBy)
 	updatedBy := audit.CloneUUID(shortURL.UpdatedBy)
 	if updatedBy == nil {
@@ -75,10 +70,6 @@ func (r *PostgresShortURLRepository) Create(ctx context.Context, shortURL *domai
 }
 
 func (r *PostgresShortURLRepository) GetByShortCode(ctx context.Context, shortCode string) (*domain.ShortURL, error) {
-	if txn := newrelic.FromContext(ctx); txn != nil {
-		defer txn.StartSegment("repo.short_url.get_by_code").End()
-	}
-
 	var model ShortURLModel
 	err := r.db.WithContext(ctx).Where("short_code = ?", shortCode).First(&model).Error
 	if err != nil {
@@ -95,10 +86,6 @@ func (r *PostgresShortURLRepository) GetByShortCode(ctx context.Context, shortCo
 }
 
 func (r *PostgresShortURLRepository) ListRecent(ctx context.Context, limit int) ([]domain.ShortURL, error) {
-	if txn := newrelic.FromContext(ctx); txn != nil {
-		defer txn.StartSegment("repo.short_url.list_recent").End()
-	}
-
 	var models []ShortURLModel
 	err := r.db.WithContext(ctx).
 		Order("created_at DESC, id DESC").
