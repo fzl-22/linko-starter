@@ -29,7 +29,8 @@ func RequestLogger(logger *slog.Logger) fiber.Handler {
 			slogError = slog.Any("error", logCtx.Error)
 		}
 
-		logger.Info(
+		logger.InfoContext(
+			c.Context(),
 			"Served request",
 			slog.String("method", strings.Clone(c.Method())),
 			slog.String("path", strings.Clone(c.Path())),

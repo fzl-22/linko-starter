@@ -46,7 +46,7 @@ func (u *authUsecase) Authenticate(ctx context.Context, username, password strin
 
 	ok, err := u.hasher.Compare(ctx, password, user.PasswordHash)
 	if err != nil {
-		u.logger.Error("error validating password", slog.String("user", username), slog.Any("error", err))
+		u.logger.ErrorContext(ctx, "error validating password", slog.String("user", username), slog.Any("error", err))
 		return nil, fmt.Errorf("Internal Server Error: %w", err)
 	}
 	if !ok {

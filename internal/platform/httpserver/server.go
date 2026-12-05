@@ -12,6 +12,7 @@ import (
 	"github.com/newrelic/go-agent/v3/newrelic"
 
 	"boot.dev/linko/internal/platform/httpserver/middleware"
+	"boot.dev/linko/internal/platform/observability"
 )
 
 // RouteRegistrar is implemented by each feature module to register its HTTP routes.
@@ -38,11 +39,9 @@ func New(cfg ServerConfig) *Server {
 	})
 
 	app.Use(middleware.Metrics(nil))
-	app.Use(middleware.RequestID())
-	app.Use(middleware.RequestLogger(cfg.Logger))
-	// The New Relic middleware starts a transaction per request and puts it in
-	// the request context (via newrelic.NewContext), where handlers and
-	// repositories pick it up with newrelic.FromContext. Probe and scrape
+	// Registered before RequestID and RequestLogger so the active New Relic
+	// transaction is in c.Context() when RequestID attaches request_id and when
+	// RequestLogger emits its access log (Logs in Context). Probe and scrape
 	// endpoints are skipped so they don't skew APM metrics or burn quota.
 	if cfg.NewRelic != nil {
 		app.Use(newrelicmw.New(newrelicmw.Config{
@@ -50,6 +49,8 @@ func New(cfg ServerConfig) *Server {
 			Next:        shouldSkipNewRelic,
 		}))
 	}
+	app.Use(middleware.RequestID())
+	app.Use(middleware.RequestLogger(cfg.Logger))
 
 	for _, mod := range cfg.Modules {
 		mod.RegisterRoutes(app)
@@ -65,6 +66,7 @@ func New(cfg ServerConfig) *Server {
 func shouldSkipNewRelic(c fiber.Ctx) bool {
 	switch c.Path() {
 	case "/healthz", "/readyz", "/metrics":
+		c.SetContext(observability.WithSkipNewRelicLog(c.Context()))
 		return true
 	default:
 		return false

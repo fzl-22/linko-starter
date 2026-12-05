@@ -49,14 +49,14 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 	}
 
 	app := fiber.New()
-	app.Use(RequestID())
-	app.Use(RequestLogger(logger))
 	app.Use(func(c fiber.Ctx) error {
 		txn := nrApp.StartTransaction(c.Method() + " " + c.Path())
 		defer txn.End()
 		c.SetContext(newrelic.NewContext(c.Context(), txn))
 		return c.Next()
 	})
+	app.Use(RequestID())
+	app.Use(RequestLogger(logger))
 
 	app.Get("/api/stats", func(c fiber.Ctx) error {
 		return c.Status(fiber.StatusOK).SendString(`{"redirects":1}`)
@@ -87,6 +87,17 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), `"request_id":"REQ-123"`) {
 		t.Errorf("expected request_id in log, got %s", logBuf.String())
+	}
+
+	// Malformed/oversized X-Request-ID is replaced with a fresh safe ID.
+	badIDReq := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
+	badIDReq.Header.Set(RequestIDHeader, strings.Repeat("a", 200))
+	badIDResp, err := app.Test(badIDReq)
+	if err != nil {
+		t.Fatalf("app.Test bad request ID failed: %v", err)
+	}
+	if got := badIDResp.Header.Get(RequestIDHeader); got == "" || len(got) > maxRequestIDLen {
+		t.Errorf("oversized X-Request-ID not replaced properly, got len=%d", len(got))
 	}
 
 	// Verify 500 masks internal error in response body while logging it

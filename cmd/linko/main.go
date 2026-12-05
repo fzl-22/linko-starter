@@ -37,34 +37,31 @@ func main() {
 }
 
 func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int {
-	logger, closeLogger, err := observability.NewLogger(observability.LoggerConfig{
-		LogFile:  cfg.LogFile,
-		Env:      cfg.Env,
-		Hostname: cfg.Hostname,
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to initialize logger: %v\n", err)
-		return 1
-	}
+	var (
+		logger      *slog.Logger
+		closeLogger observability.CloseFunc
+	)
+	// Deferred first so file-rotator cleanup runs last, after DB cleanup and
+	// the New Relic flush.
 	defer func() {
-		if err := closeLogger(); err != nil {
+		if closeLogger == nil {
+			return
+		}
+		if err := closeLogger(); err != nil && logger != nil {
 			logger.Error("logger cleanup error", slog.Any("error", err))
 		}
 	}()
 
-	// New Relic is optional: without a license key the app runs with no
-	// tracing (returns (nil, nil)).
-	nrApp, err := observability.InitNewRelic(observability.NewRelicConfig{
+	// New Relic is initialized before the logger so slog records can be
+	// forwarded to New Relic Logs when NEW_RELIC_APP_LOG_FORWARDING_ENABLED is
+	// true. Without a license key it returns (nil, nil).
+	nrApp, nrErr := observability.InitNewRelic(observability.NewRelicConfig{
 		LicenseKey:                           cfg.NewRelicLicenseKey,
 		AppName:                              cfg.NewRelicAppName,
 		AppLogForwardingEnabled:              cfg.NewRelicAppLogForwardingEnabled,
 		AIMonitoringEnabled:                  cfg.NewRelicAIMonitoringEnabled,
 		CustomInsightsEventsMaxSamplesStored: cfg.NewRelicCustomInsightsEventsMaxSamplesStored,
 	})
-	if err != nil {
-		logger.Error("failed to initialize new relic", slog.Any("error", err))
-		return 1
-	}
 	nrShutdownDone := false
 	defer func() {
 		// Safety net for early-return paths. The normal shutdown path below
@@ -75,6 +72,23 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		}
 		nrApp.Shutdown(cfg.ShutdownTimeout)
 	}()
+
+	var err error
+	logger, closeLogger, err = observability.NewLogger(observability.LoggerConfig{
+		LogFile:               cfg.LogFile,
+		Env:                   cfg.Env,
+		Hostname:              cfg.Hostname,
+		NewRelic:              nrApp,
+		NewRelicLogForwarding: cfg.NewRelicAppLogForwardingEnabled,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "failed to initialize logger: %v\n", err)
+		return 1
+	}
+	if nrErr != nil {
+		logger.Error("failed to initialize new relic", slog.Any("error", nrErr))
+		return 1
+	}
 
 	db, closeDB, err := database.NewPostgresDB(ctx, database.Config{
 		DSN:             cfg.DatabaseURL(),
@@ -155,7 +169,7 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		return 1
 	}
 
-	// Flush any buffered traces within the remaining shutdown budget.
+	// Flush any buffered traces and logs within the remaining shutdown budget.
 	if nrApp != nil {
 		nrShutdownDone = true
 		remaining := cfg.ShutdownTimeout

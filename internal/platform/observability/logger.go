@@ -10,6 +10,7 @@ import (
 
 	"github.com/lmittmann/tint"
 	"github.com/mattn/go-isatty"
+	"github.com/newrelic/go-agent/v3/newrelic"
 	pkgerr "github.com/pkg/errors"
 	"gopkg.in/natefinch/lumberjack.v2"
 
@@ -23,9 +24,11 @@ type CloseFunc func() error
 // its own configuration (Viper), so they work from .env, environment
 // variables, or CLI flags.
 type LoggerConfig struct {
-	LogFile  string
-	Env      string
-	Hostname string
+	LogFile               string
+	Env                   string
+	Hostname              string
+	NewRelic              *newrelic.Application
+	NewRelicLogForwarding bool
 }
 
 // NewLogger builds a slog logger from cfg.
@@ -36,7 +39,7 @@ func NewLogger(cfg LoggerConfig) (*slog.Logger, CloseFunc, error) {
 		NoColor:     !(isatty.IsTerminal(os.Stderr.Fd()) || isatty.IsCygwinTerminal(os.Stderr.Fd())),
 	})
 
-	var baseLogger *slog.Logger
+	handlers := []slog.Handler{debugHandler}
 	closeFn := func() error { return nil }
 
 	if len(cfg.LogFile) > 0 {
@@ -54,14 +57,21 @@ func NewLogger(cfg LoggerConfig) (*slog.Logger, CloseFunc, error) {
 			Level:       slog.LevelInfo,
 			ReplaceAttr: ReplaceAttr,
 		})
-
-		multiHandler := slog.NewMultiHandler(debugHandler, infoHandler)
-		baseLogger = slog.New(multiHandler)
-	} else {
-		baseLogger = slog.New(debugHandler)
+		handlers = append(handlers, infoHandler)
 	}
 
-	enriched := baseLogger.With(
+	if cfg.NewRelic != nil && cfg.NewRelicLogForwarding {
+		handlers = append(handlers, newNewRelicLogHandler(cfg.NewRelic, slog.LevelInfo))
+	}
+
+	var rootHandler slog.Handler
+	if len(handlers) == 1 {
+		rootHandler = handlers[0]
+	} else {
+		rootHandler = slog.NewMultiHandler(handlers...)
+	}
+
+	enriched := slog.New(rootHandler).With(
 		slog.String("git_sha", build.GitSHA),
 		slog.String("build_time", build.BuildTime),
 		slog.String("env", cfg.Env),

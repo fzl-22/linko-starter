@@ -101,7 +101,8 @@ func (u *urlUsecase) Shorten(ctx context.Context, userID uuid.UUID, longURL stri
 			return "", fmt.Errorf("failed to shorten URL: %w", err)
 		}
 
-		u.logger.Info(
+		u.logger.InfoContext(
+			ctx,
 			"Successfully generated short code",
 			slog.String("long_url", longURL),
 			slog.String("short_code", shortCode),
@@ -118,7 +119,7 @@ func (u *urlUsecase) ResolveAndTrack(ctx context.Context, shortCode string) (str
 		if errors.Is(err, domain.ErrNotFound) {
 			return "", domain.ErrNotFound
 		}
-		u.logger.Info("failed to lookup URL", slog.Any("error", err))
+		u.logger.InfoContext(ctx, "failed to lookup URL", slog.Any("error", err))
 		return "", fmt.Errorf("internal server error: %w", err)
 	}
 
@@ -128,7 +129,7 @@ func (u *urlUsecase) ResolveAndTrack(ctx context.Context, shortCode string) (str
 
 	bytesSaved := int64(len(shortURL.LongURL) - shortURLLen)
 	if err := u.statsRepo.RecordRedirect(ctx, shortURL.ShortCode, bytesSaved); err != nil {
-		u.logger.Error("failed to record redirect stats", slog.Any("error", err))
+		u.logger.ErrorContext(ctx, "failed to record redirect stats", slog.Any("error", err))
 	}
 
 	return shortURL.LongURL, nil
@@ -137,7 +138,7 @@ func (u *urlUsecase) ResolveAndTrack(ctx context.Context, shortCode string) (str
 func (u *urlUsecase) List(ctx context.Context) ([]domain.ShortURL, error) {
 	urls, err := u.shortURLRepo.ListRecent(ctx, maxListedURLs)
 	if err != nil {
-		u.logger.Error("failed to list URLs", slog.Any("error", err))
+		u.logger.ErrorContext(ctx, "failed to list URLs", slog.Any("error", err))
 		return nil, fmt.Errorf("failed to list URLs: %w", err)
 	}
 	return urls, nil
@@ -146,7 +147,7 @@ func (u *urlUsecase) List(ctx context.Context) ([]domain.ShortURL, error) {
 func (u *urlUsecase) GetStats(ctx context.Context) (domain.RedirectStats, error) {
 	stats, err := u.statsRepo.GetStats(ctx)
 	if err != nil {
-		u.logger.Error("failed to get redirect stats", slog.Any("error", err))
+		u.logger.ErrorContext(ctx, "failed to get redirect stats", slog.Any("error", err))
 		return domain.RedirectStats{}, fmt.Errorf("failed to get stats: %w", err)
 	}
 	return stats, nil
