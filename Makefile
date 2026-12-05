@@ -1,4 +1,9 @@
-DATABASE_URL ?= postgres://linko:linko@localhost:5432/linko?sslmode=disable
+DB_HOST ?= localhost
+DB_PORT ?= 5432
+DB_USER ?= linko
+DB_PASSWORD ?= linko
+DB_NAME ?= linko
+DATABASE_URL ?= postgres://$(DB_USER):$(DB_PASSWORD)@$(DB_HOST):$(DB_PORT)/$(DB_NAME)?sslmode=disable
 MIGRATIONS_DIR ?= migrations
 GOOSE ?= goose
 BIN_DIR ?= bin

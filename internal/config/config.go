@@ -4,29 +4,37 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/spf13/pflag"
 	"github.com/spf13/viper"
 )
 
 const (
-	DefaultPort              = 8899
-	DefaultEnv               = "development"
-	DefaultDatabaseDSN       = "postgres://linko:linko@localhost:5432/linko"
-	DefaultDBSSLEnabled      = false
-	DefaultDBMaxOpenConns    = 25
-	DefaultDBMaxIdleConns    = 10
-	DefaultDBConnMaxLifetime = 5 * time.Minute
-	DefaultShutdownTimeout   = 10 * time.Second
-	DefaultNewRelicAppName   = "linko"
+	DefaultPort                                         = 8899
+	DefaultEnv                                          = "development"
+	DefaultDBUser                                       = "linko"
+	DefaultDBPassword                                   = "linko"
+	DefaultDBHost                                       = "localhost"
+	DefaultDBPort                                       = 5432
+	DefaultDBName                                       = "linko"
+	DefaultDBSSLEnabled                                 = false
+	DefaultDBMaxOpenConns                               = 25
+	DefaultDBMaxIdleConns                               = 10
+	DefaultDBConnMaxLifetime                            = 5 * time.Minute
+	DefaultShutdownTimeout                              = 10 * time.Second
+	DefaultNewRelicAppName                              = "linko"
+	DefaultNewRelicAppLogForwardingEnabled              = true
+	DefaultNewRelicAIMonitoringEnabled                  = false
+	DefaultNewRelicCustomInsightsEventsMaxSamplesStored = 10000
 
 	MinPort = 1
 	MaxPort = 65535
@@ -41,26 +49,37 @@ var envAliases = map[string]string{
 }
 
 type Config struct {
-	Port               int           `mapstructure:"PORT"`
-	DatabaseDSN        string        `mapstructure:"DATABASE_URL"`
-	DBSSLEnabled       bool          `mapstructure:"DB_SSL_ENABLED"`
-	DBMaxOpenConns     int           `mapstructure:"DB_MAX_OPEN_CONNS"`
-	DBMaxIdleConns     int           `mapstructure:"DB_MAX_IDLE_CONNS"`
-	DBConnMaxLifetime  time.Duration `mapstructure:"DB_CONN_MAX_LIFETIME"`
-	ShutdownTimeout    time.Duration `mapstructure:"SHUTDOWN_TIMEOUT"`
-	NewRelicLicenseKey string        `mapstructure:"NEW_RELIC_LICENSE_KEY"`
-	NewRelicAppName    string        `mapstructure:"NEW_RELIC_APP_NAME"`
-	Env                string        `mapstructure:"ENV"`
-	Hostname           string        `mapstructure:"-"`
-	LogFile            string        `mapstructure:"LINKO_LOG_FILE"`
-	AutoMigrate        bool          `mapstructure:"AUTO_MIGRATE"`
+	Port                                         int           `mapstructure:"PORT"`
+	DBUser                                       string        `mapstructure:"DB_USER"`
+	DBPassword                                   string        `mapstructure:"DB_PASSWORD"`
+	DBHost                                       string        `mapstructure:"DB_HOST"`
+	DBPort                                       int           `mapstructure:"DB_PORT"`
+	DBName                                       string        `mapstructure:"DB_NAME"`
+	DBSSLEnabled                                 bool          `mapstructure:"DB_SSL_ENABLED"`
+	DBMaxOpenConns                               int           `mapstructure:"DB_MAX_OPEN_CONNS"`
+	DBMaxIdleConns                               int           `mapstructure:"DB_MAX_IDLE_CONNS"`
+	DBConnMaxLifetime                            time.Duration `mapstructure:"DB_CONN_MAX_LIFETIME"`
+	ShutdownTimeout                              time.Duration `mapstructure:"SHUTDOWN_TIMEOUT"`
+	NewRelicLicenseKey                           string        `mapstructure:"NEW_RELIC_LICENSE_KEY"`
+	NewRelicAppName                              string        `mapstructure:"NEW_RELIC_APP_NAME"`
+	NewRelicAppLogForwardingEnabled              bool          `mapstructure:"NEW_RELIC_APP_LOG_FORWARDING_ENABLED"`
+	NewRelicAIMonitoringEnabled                  bool          `mapstructure:"NEW_RELIC_AI_MONITORING_ENABLED"`
+	NewRelicCustomInsightsEventsMaxSamplesStored int           `mapstructure:"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED"`
+	Env                                          string        `mapstructure:"ENV"`
+	Hostname                                     string        `mapstructure:"-"`
+	LogFile                                      string        `mapstructure:"LINKO_LOG_FILE"`
+	AutoMigrate                                  bool          `mapstructure:"AUTO_MIGRATE"`
 }
 
 func Load(args []string) (Config, error) {
 	v := viper.New()
 
 	v.SetDefault("PORT", DefaultPort)
-	v.SetDefault("DATABASE_URL", DefaultDatabaseDSN)
+	v.SetDefault("DB_USER", DefaultDBUser)
+	v.SetDefault("DB_PASSWORD", DefaultDBPassword)
+	v.SetDefault("DB_HOST", DefaultDBHost)
+	v.SetDefault("DB_PORT", DefaultDBPort)
+	v.SetDefault("DB_NAME", DefaultDBName)
 	v.SetDefault("DB_SSL_ENABLED", DefaultDBSSLEnabled)
 	v.SetDefault("DB_MAX_OPEN_CONNS", DefaultDBMaxOpenConns)
 	v.SetDefault("DB_MAX_IDLE_CONNS", DefaultDBMaxIdleConns)
@@ -68,6 +87,9 @@ func Load(args []string) (Config, error) {
 	v.SetDefault("SHUTDOWN_TIMEOUT", DefaultShutdownTimeout)
 	v.SetDefault("NEW_RELIC_LICENSE_KEY", "")
 	v.SetDefault("NEW_RELIC_APP_NAME", DefaultNewRelicAppName)
+	v.SetDefault("NEW_RELIC_APP_LOG_FORWARDING_ENABLED", DefaultNewRelicAppLogForwardingEnabled)
+	v.SetDefault("NEW_RELIC_AI_MONITORING_ENABLED", DefaultNewRelicAIMonitoringEnabled)
+	v.SetDefault("NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED", DefaultNewRelicCustomInsightsEventsMaxSamplesStored)
 	v.SetDefault("ENV", DefaultEnv)
 	v.SetDefault("LINKO_LOG_FILE", "")
 	v.SetDefault("AUTO_MIGRATE", true)
@@ -89,7 +111,11 @@ func Load(args []string) (Config, error) {
 	v.AutomaticEnv()
 	envKeys := []string{
 		"PORT",
-		"DATABASE_URL",
+		"DB_USER",
+		"DB_PASSWORD",
+		"DB_HOST",
+		"DB_PORT",
+		"DB_NAME",
 		"DB_SSL_ENABLED",
 		"DB_MAX_OPEN_CONNS",
 		"DB_MAX_IDLE_CONNS",
@@ -97,6 +123,9 @@ func Load(args []string) (Config, error) {
 		"SHUTDOWN_TIMEOUT",
 		"NEW_RELIC_LICENSE_KEY",
 		"NEW_RELIC_APP_NAME",
+		"NEW_RELIC_APP_LOG_FORWARDING_ENABLED",
+		"NEW_RELIC_AI_MONITORING_ENABLED",
+		"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED",
 		"ENV",
 		"LINKO_LOG_FILE",
 		"AUTO_MIGRATE",
@@ -110,7 +139,6 @@ func Load(args []string) (Config, error) {
 	fs := pflag.NewFlagSet("linko", pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.IntP("port", "p", DefaultPort, "port to listen on")
-	fs.String("dsn", DefaultDatabaseDSN, "PostgreSQL connection string (DSN)")
 	fs.Bool("auto-migrate", true, "run Goose database migrations automatically on startup")
 
 	if err := fs.Parse(normalizeLegacyFlags(args)); err != nil {
@@ -119,7 +147,6 @@ func Load(args []string) (Config, error) {
 
 	flagBindings := map[string]string{
 		"PORT":         "port",
-		"DATABASE_URL": "dsn",
 		"AUTO_MIGRATE": "auto-migrate",
 	}
 	for key, flagName := range flagBindings {
@@ -147,9 +174,29 @@ func Load(args []string) (Config, error) {
 	return cfg, nil
 }
 
+// DatabaseURL builds the PostgreSQL connection URL from the granular
+// database settings. The password (and any other component) is URL-escaped,
+// so special characters such as @, : or / in DB_PASSWORD don't break the DSN.
+func (c Config) DatabaseURL() string {
+	user := url.User(c.DBUser)
+	if c.DBPassword != "" {
+		user = url.UserPassword(c.DBUser, c.DBPassword)
+	}
+	u := url.URL{
+		Scheme: "postgres",
+		User:   user,
+		Host:   net.JoinHostPort(c.DBHost, strconv.Itoa(c.DBPort)),
+		Path:   c.DBName,
+	}
+	return u.String()
+}
+
 // Sanitize trims whitespace, normalizes environment names/aliases, and cleans file paths.
 func (c *Config) Sanitize() {
-	c.DatabaseDSN = strings.TrimSpace(c.DatabaseDSN)
+	c.DBUser = strings.TrimSpace(c.DBUser)
+	c.DBPassword = strings.TrimSpace(c.DBPassword)
+	c.DBHost = strings.TrimSpace(c.DBHost)
+	c.DBName = strings.TrimSpace(c.DBName)
 
 	c.Env = strings.ToLower(strings.TrimSpace(c.Env))
 	if c.Env == "" {
@@ -187,8 +234,29 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("env must be one of %v, got %q", allowedEnvs, c.Env))
 	}
 
-	if err := validateDatabaseDSN(c.DatabaseDSN); err != nil {
-		errs = append(errs, err)
+	for _, f := range []struct{ name, value string }{
+		{"DB_USER", c.DBUser},
+		{"DB_HOST", c.DBHost},
+		{"DB_NAME", c.DBName},
+	} {
+		if strings.TrimSpace(f.value) == "" {
+			errs = append(errs, fmt.Errorf("%s must not be empty", f.name))
+		}
+	}
+
+	for _, f := range []struct{ name, value string }{
+		{"DB_USER", c.DBUser},
+		{"DB_PASSWORD", c.DBPassword},
+		{"DB_HOST", c.DBHost},
+		{"DB_NAME", c.DBName},
+	} {
+		if containsControlChar(f.value) {
+			errs = append(errs, fmt.Errorf("%s must not contain control characters", f.name))
+		}
+	}
+
+	if c.DBPort < MinPort || c.DBPort > MaxPort {
+		errs = append(errs, fmt.Errorf("DB_PORT must be between %d and %d, got %d", MinPort, MaxPort, c.DBPort))
 	}
 
 	if c.DBMaxOpenConns < 1 {
@@ -220,27 +288,6 @@ func (c Config) Validate() error {
 	return errors.Join(errs...)
 }
 
-func validateDatabaseDSN(dsn string) error {
-	if dsn == "" {
-		return errors.New("database DSN must not be empty")
-	}
-	if containsControlChar(dsn) {
-		return errors.New("database DSN must not contain control characters")
-	}
-
-	pgCfg, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		return fmt.Errorf("database DSN is invalid (%s)", redactDSNError(dsn, err))
-	}
-	if strings.TrimSpace(pgCfg.Host) == "" {
-		return errors.New("database DSN must specify a host")
-	}
-	if strings.TrimSpace(pgCfg.Database) == "" {
-		return errors.New("database DSN must specify a database name")
-	}
-	return nil
-}
-
 func validateLogFile(logFile string) error {
 	if logFile == "" {
 		return nil
@@ -265,27 +312,13 @@ func containsControlChar(s string) bool {
 	return strings.IndexFunc(s, unicode.IsControl) != -1
 }
 
-// redactDSNError prevents leaking raw DSN credentials in startup validation error messages.
-func redactDSNError(rawDSN string, err error) string {
-	msg := err.Error()
-	msg = strings.ReplaceAll(msg, rawDSN, "[REDACTED_DSN]")
-	if u, parseErr := url.Parse(rawDSN); parseErr == nil && u.User != nil {
-		if pw, ok := u.User.Password(); ok && pw != "" {
-			msg = strings.ReplaceAll(msg, pw, "[REDACTED]")
-		}
-	}
-	return msg
-}
-
 // normalizeLegacyFlags preserves compatibility with standard Go single-dash flags
-// (e.g. -port, -dsn, -auto-migrate) alongside POSIX --port / -p flags.
+// (e.g. -port, -auto-migrate) alongside POSIX --port / -p flags.
 func normalizeLegacyFlags(args []string) []string {
 	normalized := make([]string, len(args))
 	for i, arg := range args {
 		switch {
 		case arg == "-port" || strings.HasPrefix(arg, "-port="):
-			normalized[i] = "-" + arg
-		case arg == "-dsn" || strings.HasPrefix(arg, "-dsn="):
 			normalized[i] = "-" + arg
 		case arg == "-auto-migrate" || strings.HasPrefix(arg, "-auto-migrate="):
 			normalized[i] = "-" + arg

@@ -19,7 +19,17 @@ import (
 
 type CloseFunc func() error
 
-func NewLogger(logFile, env, hostname string) (*slog.Logger, CloseFunc, error) {
+// LoggerConfig carries the logger settings that Linko owns and reads through
+// its own configuration (Viper), so they work from .env, environment
+// variables, or CLI flags.
+type LoggerConfig struct {
+	LogFile  string
+	Env      string
+	Hostname string
+}
+
+// NewLogger builds a slog logger from cfg.
+func NewLogger(cfg LoggerConfig) (*slog.Logger, CloseFunc, error) {
 	debugHandler := tint.NewTextHandler(os.Stderr, &tint.Options{
 		Level:       slog.LevelDebug,
 		ReplaceAttr: ReplaceAttr,
@@ -29,9 +39,9 @@ func NewLogger(logFile, env, hostname string) (*slog.Logger, CloseFunc, error) {
 	var baseLogger *slog.Logger
 	closeFn := func() error { return nil }
 
-	if len(logFile) > 0 {
+	if len(cfg.LogFile) > 0 {
 		rotator := &lumberjack.Logger{
-			Filename:   logFile,
+			Filename:   cfg.LogFile,
 			MaxSize:    1,
 			MaxAge:     28,
 			MaxBackups: 10,
@@ -54,8 +64,8 @@ func NewLogger(logFile, env, hostname string) (*slog.Logger, CloseFunc, error) {
 	enriched := baseLogger.With(
 		slog.String("git_sha", build.GitSHA),
 		slog.String("build_time", build.BuildTime),
-		slog.String("env", env),
-		slog.String("hostname", hostname),
+		slog.String("env", cfg.Env),
+		slog.String("hostname", cfg.Hostname),
 	)
 
 	return enriched, closeFn, nil

@@ -79,23 +79,33 @@ Linko is configured via environment variables, a `.env` file, or CLI flags (in t
 | Variable | Default | Description |
 | --- | --- | --- |
 | `PORT` | `8899` | HTTP listen port |
-| `DATABASE_URL` | `postgres://linko:linko@localhost:5432/linko` | PostgreSQL DSN |
+| `DB_HOST` | `localhost` | PostgreSQL host |
+| `DB_PORT` | `5432` | PostgreSQL port |
+| `DB_USER` | `linko` | PostgreSQL user |
+| `DB_PASSWORD` | `linko` | PostgreSQL password |
+| `DB_NAME` | `linko` | PostgreSQL database name |
 | `ENV` | `development` | Runtime environment (`development`, `staging`, `production`, `test`) |
 | `SHUTDOWN_TIMEOUT` | `10s` | **Single shared deadline** for graceful shutdown (server drain + trace flush). Keep it below Docker's default `docker stop` SIGKILL window (`--time=10`), or extend the window with e.g. `docker stop --time=15`. |
 | `NEW_RELIC_LICENSE_KEY` | *(empty)* | New Relic ingest API key. When empty, Linko starts with tracing disabled. |
 | `NEW_RELIC_APP_NAME` | `linko` | Application name shown in the New Relic UI. |
+| `NEW_RELIC_APP_LOG_FORWARDING_ENABLED` | `true` | Forward application logs to New Relic Logs. |
+| `NEW_RELIC_AI_MONITORING_ENABLED` | `false` | Collect AI (LLM) monitoring events. |
+| `NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED` | `10000` | Max custom events buffered per harvest cycle. |
 | `AUTO_MIGRATE` | `true` | Run Goose migrations on startup |
 
 ## Tracing with New Relic
 
 Linko uses New Relic's native Go agent (`github.com/newrelic/go-agent/v3`) together with the official **gofiber v3 plugin** (`github.com/gofiber/contrib/v3/newrelic`) for automatic per-request transactions. It does **not** use OpenTelemetry: there is no OTLP exporter, and the `OTEL_*` variables no longer apply.
 
-The agent is configured like every other setting, through environment variables, `.env`, or CLI flags via Viper. The license key and app name are read into the config; the remaining `NEW_RELIC_*` variables (e.g. `NEW_RELIC_ENABLED`) are picked up by the agent directly from the environment:
+The agent settings below are read into Linko's config like every other setting (environment variables, `.env`, or CLI flags via Viper). The remaining `NEW_RELIC_*` variables (e.g. `NEW_RELIC_ENABLED`, `NEW_RELIC_LOG_LEVEL`) are picked up by the agent directly from the environment:
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `NEW_RELIC_LICENSE_KEY` | *(empty)* | Ingest API key. **Required** for tracing; when empty Linko starts with tracing disabled. |
 | `NEW_RELIC_APP_NAME` | `linko` | Application name shown in the New Relic UI. |
+| `NEW_RELIC_APP_LOG_FORWARDING_ENABLED` | `true` | Forward application logs to New Relic Logs. |
+| `NEW_RELIC_AI_MONITORING_ENABLED` | `false` | Collect AI (LLM) monitoring events (e.g. from LangChain/OpenAI instrumentation). |
+| `NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED` | `10000` | Max custom events buffered per harvest cycle (agent hard max is `100000`). |
 | `NEW_RELIC_ENABLED` | `true` (with a key) | Set to `false` to disable the agent. |
 
 To run against New Relic:

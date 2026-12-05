@@ -37,7 +37,11 @@ func main() {
 }
 
 func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int {
-	logger, closeLogger, err := observability.NewLogger(cfg.LogFile, cfg.Env, cfg.Hostname)
+	logger, closeLogger, err := observability.NewLogger(observability.LoggerConfig{
+		LogFile:  cfg.LogFile,
+		Env:      cfg.Env,
+		Hostname: cfg.Hostname,
+	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to initialize logger: %v\n", err)
 		return 1
@@ -50,7 +54,13 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 
 	// New Relic is optional: without a license key the app runs with no
 	// tracing (returns (nil, nil)).
-	nrApp, err := observability.InitNewRelic(cfg.NewRelicLicenseKey, cfg.NewRelicAppName)
+	nrApp, err := observability.InitNewRelic(observability.NewRelicConfig{
+		LicenseKey:                           cfg.NewRelicLicenseKey,
+		AppName:                              cfg.NewRelicAppName,
+		AppLogForwardingEnabled:              cfg.NewRelicAppLogForwardingEnabled,
+		AIMonitoringEnabled:                  cfg.NewRelicAIMonitoringEnabled,
+		CustomInsightsEventsMaxSamplesStored: cfg.NewRelicCustomInsightsEventsMaxSamplesStored,
+	})
 	if err != nil {
 		logger.Error("failed to initialize new relic", slog.Any("error", err))
 		return 1
@@ -67,7 +77,7 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 	}()
 
 	db, closeDB, err := database.NewPostgresDB(ctx, database.Config{
-		DSN:             cfg.DatabaseDSN,
+		DSN:             cfg.DatabaseURL(),
 		SSLEnabled:      cfg.DBSSLEnabled,
 		MaxOpenConns:    cfg.DBMaxOpenConns,
 		MaxIdleConns:    cfg.DBMaxIdleConns,
