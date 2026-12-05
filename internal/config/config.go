@@ -26,6 +26,7 @@ const (
 	DefaultDBMaxIdleConns    = 10
 	DefaultDBConnMaxLifetime = 5 * time.Minute
 	DefaultShutdownTimeout   = 10 * time.Second
+	DefaultNewRelicAppName   = "linko"
 
 	MinPort = 1
 	MaxPort = 65535
@@ -40,17 +41,19 @@ var envAliases = map[string]string{
 }
 
 type Config struct {
-	Port              int           `mapstructure:"PORT"`
-	DatabaseDSN       string        `mapstructure:"DATABASE_URL"`
-	DBSSLEnabled      bool          `mapstructure:"DB_SSL_ENABLED"`
-	DBMaxOpenConns    int           `mapstructure:"DB_MAX_OPEN_CONNS"`
-	DBMaxIdleConns    int           `mapstructure:"DB_MAX_IDLE_CONNS"`
-	DBConnMaxLifetime time.Duration `mapstructure:"DB_CONN_MAX_LIFETIME"`
-	ShutdownTimeout   time.Duration `mapstructure:"SHUTDOWN_TIMEOUT"`
-	Env               string        `mapstructure:"ENV"`
-	Hostname          string        `mapstructure:"-"`
-	LogFile           string        `mapstructure:"LINKO_LOG_FILE"`
-	AutoMigrate       bool          `mapstructure:"AUTO_MIGRATE"`
+	Port               int           `mapstructure:"PORT"`
+	DatabaseDSN        string        `mapstructure:"DATABASE_URL"`
+	DBSSLEnabled       bool          `mapstructure:"DB_SSL_ENABLED"`
+	DBMaxOpenConns     int           `mapstructure:"DB_MAX_OPEN_CONNS"`
+	DBMaxIdleConns     int           `mapstructure:"DB_MAX_IDLE_CONNS"`
+	DBConnMaxLifetime  time.Duration `mapstructure:"DB_CONN_MAX_LIFETIME"`
+	ShutdownTimeout    time.Duration `mapstructure:"SHUTDOWN_TIMEOUT"`
+	NewRelicLicenseKey string        `mapstructure:"NEW_RELIC_LICENSE_KEY"`
+	NewRelicAppName    string        `mapstructure:"NEW_RELIC_APP_NAME"`
+	Env                string        `mapstructure:"ENV"`
+	Hostname           string        `mapstructure:"-"`
+	LogFile            string        `mapstructure:"LINKO_LOG_FILE"`
+	AutoMigrate        bool          `mapstructure:"AUTO_MIGRATE"`
 }
 
 func Load(args []string) (Config, error) {
@@ -63,6 +66,8 @@ func Load(args []string) (Config, error) {
 	v.SetDefault("DB_MAX_IDLE_CONNS", DefaultDBMaxIdleConns)
 	v.SetDefault("DB_CONN_MAX_LIFETIME", DefaultDBConnMaxLifetime)
 	v.SetDefault("SHUTDOWN_TIMEOUT", DefaultShutdownTimeout)
+	v.SetDefault("NEW_RELIC_LICENSE_KEY", "")
+	v.SetDefault("NEW_RELIC_APP_NAME", DefaultNewRelicAppName)
 	v.SetDefault("ENV", DefaultEnv)
 	v.SetDefault("LINKO_LOG_FILE", "")
 	v.SetDefault("AUTO_MIGRATE", true)
@@ -90,6 +95,8 @@ func Load(args []string) (Config, error) {
 		"DB_MAX_IDLE_CONNS",
 		"DB_CONN_MAX_LIFETIME",
 		"SHUTDOWN_TIMEOUT",
+		"NEW_RELIC_LICENSE_KEY",
+		"NEW_RELIC_APP_NAME",
 		"ENV",
 		"LINKO_LOG_FILE",
 		"AUTO_MIGRATE",
@@ -159,6 +166,12 @@ func (c *Config) Sanitize() {
 	c.Hostname = strings.TrimSpace(c.Hostname)
 	if c.Hostname == "" {
 		c.Hostname = "unknown"
+	}
+
+	c.NewRelicLicenseKey = strings.TrimSpace(c.NewRelicLicenseKey)
+	c.NewRelicAppName = strings.TrimSpace(c.NewRelicAppName)
+	if c.NewRelicAppName == "" {
+		c.NewRelicAppName = DefaultNewRelicAppName
 	}
 }
 

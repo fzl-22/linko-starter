@@ -7,8 +7,9 @@ import (
 	"net"
 	"time"
 
+	newrelicmw "github.com/gofiber/contrib/v3/newrelic"
 	"github.com/gofiber/fiber/v3"
-	"go.opentelemetry.io/otel/trace"
+	"github.com/newrelic/go-agent/v3/newrelic"
 
 	"boot.dev/linko/internal/platform/httpserver/middleware"
 )
@@ -19,10 +20,10 @@ type RouteRegistrar interface {
 }
 
 type ServerConfig struct {
-	Port    int
-	Logger  *slog.Logger
-	Tracer  trace.Tracer
-	Modules []RouteRegistrar
+	Port     int
+	Logger   *slog.Logger
+	NewRelic *newrelic.Application
+	Modules  []RouteRegistrar
 }
 
 type Server struct {
@@ -39,7 +40,14 @@ func New(cfg ServerConfig) *Server {
 	app.Use(middleware.Metrics(nil))
 	app.Use(middleware.RequestID())
 	app.Use(middleware.RequestLogger(cfg.Logger))
-	app.Use(middleware.Tracing(cfg.Tracer, "http.server"))
+	// The New Relic middleware starts a transaction per request and puts it in
+	// the request context (via newrelic.NewContext), where handlers and
+	// repositories pick it up with newrelic.FromContext. It is only registered
+	// when an application exists (i.e. NEW_RELIC_LICENSE_KEY is set), because
+	// the plugin panics when built with an empty license key.
+	if cfg.NewRelic != nil {
+		app.Use(newrelicmw.New(newrelicmw.Config{Application: cfg.NewRelic}))
+	}
 
 	for _, mod := range cfg.Modules {
 		mod.RegisterRoutes(app)

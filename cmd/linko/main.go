@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"boot.dev/linko/internal/config"
 	"boot.dev/linko/internal/modules/system"
@@ -47,24 +48,22 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		}
 	}()
 
-	tracer, tpShutdown, err := observability.InitTracing(ctx)
+	// New Relic is optional: without a license key the app runs with no
+	// tracing (returns (nil, nil)).
+	nrApp, err := observability.InitNewRelic(cfg.NewRelicLicenseKey, cfg.NewRelicAppName)
 	if err != nil {
-		logger.Error("failed to initialize tracing", slog.Any("error", err))
+		logger.Error("failed to initialize new relic", slog.Any("error", err))
 		return 1
 	}
-	tracerShutdownDone := false
+	nrShutdownDone := false
 	defer func() {
 		// Safety net for early-return paths. The normal shutdown path below
-		// flushes the tracer with the shared SHUTDOWN_TIMEOUT deadline, so
-		// this only runs when we bail out before reaching it.
-		if tracerShutdownDone {
+		// flushes New Relic with the shared SHUTDOWN_TIMEOUT deadline, so this
+		// only runs when we bail out before reaching it.
+		if nrShutdownDone || nrApp == nil {
 			return
 		}
-		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-		defer shutdownCancel()
-		if err := tpShutdown(shutdownCtx); err != nil {
-			logger.Error("trace provider shutdown error", slog.Any("error", err))
-		}
+		nrApp.Shutdown(cfg.ShutdownTimeout)
 	}()
 
 	db, closeDB, err := database.NewPostgresDB(ctx, database.Config{
@@ -92,17 +91,17 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 	}
 
 	// Feature Modules (Dependency Injection per bounded feature)
-	passwordHasher := security.NewBcryptHasher(tracer)
+	passwordHasher := security.NewBcryptHasher()
 
-	userMod := usermodule.NewModule(db, passwordHasher, logger, tracer)
-	systemMod := system.NewModule(cfg.Env, cancel, userMod.AuthMiddleware, tracer)
-	urlMod := urlmodule.NewModule(db, userMod.AuthMiddleware, logger, tracer)
+	userMod := usermodule.NewModule(db, passwordHasher, logger)
+	systemMod := system.NewModule(cfg.Env, cancel, userMod.AuthMiddleware)
+	urlMod := urlmodule.NewModule(db, userMod.AuthMiddleware, logger)
 
 	// Note: urlMod registers the catch-all GET /:shortCode route, so it is registered last.
 	srv := httpserver.New(httpserver.ServerConfig{
-		Port:   cfg.Port,
-		Logger: logger,
-		Tracer: tracer,
+		Port:     cfg.Port,
+		Logger:   logger,
+		NewRelic: nrApp,
 		Modules: []httpserver.RouteRegistrar{
 			systemMod,
 			userMod,
@@ -130,7 +129,7 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		systemMod.MarkShuttingDown()
 	}
 
-	// One shared deadline for server shutdown and the tracer flush; remaining
+	// One shared deadline for server shutdown and the New Relic flush; remaining
 	// time carries over between phases instead of each getting its own budget.
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer shutdownCancel()
@@ -147,9 +146,16 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 	}
 
 	// Flush any buffered traces within the remaining shutdown budget.
-	tracerShutdownDone = true
-	if err := tpShutdown(shutdownCtx); err != nil {
-		logger.Error("trace provider shutdown error", slog.Any("error", err))
+	if nrApp != nil {
+		nrShutdownDone = true
+		remaining := cfg.ShutdownTimeout
+		if deadline, ok := shutdownCtx.Deadline(); ok {
+			remaining = time.Until(deadline)
+			if remaining < 0 {
+				remaining = 0
+			}
+		}
+		nrApp.Shutdown(remaining)
 	}
 
 	return 0

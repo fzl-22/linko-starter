@@ -4,12 +4,11 @@ import (
 	"context"
 	"testing"
 
-	"go.opentelemetry.io/otel/trace/noop"
 	"golang.org/x/crypto/bcrypt"
 )
 
 func TestBcryptHasher(t *testing.T) {
-	hasher := NewBcryptHasher(noop.NewTracerProvider().Tracer("test"))
+	hasher := NewBcryptHasher()
 
 	hash, err := bcrypt.GenerateFromPassword([]byte("ofTheNineFingers"), bcrypt.MinCost)
 	if err != nil {

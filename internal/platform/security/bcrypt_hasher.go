@@ -4,22 +4,21 @@ import (
 	"context"
 	"errors"
 
+	"github.com/newrelic/go-agent/v3/newrelic"
 	pkgerr "github.com/pkg/errors"
-	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/crypto/bcrypt"
 )
 
-type BcryptHasher struct {
-	tracer trace.Tracer
-}
+type BcryptHasher struct{}
 
-func NewBcryptHasher(tracer trace.Tracer) *BcryptHasher {
-	return &BcryptHasher{tracer: tracer}
+func NewBcryptHasher() *BcryptHasher {
+	return &BcryptHasher{}
 }
 
 func (h *BcryptHasher) Compare(ctx context.Context, password, encodedHash string) (bool, error) {
-	_, span := h.tracer.Start(ctx, "auth.validate_password")
-	defer span.End()
+	if txn := newrelic.FromContext(ctx); txn != nil {
+		defer txn.StartSegment("auth.validate_password").End()
+	}
 
 	err := bcrypt.CompareHashAndPassword([]byte(encodedHash), []byte(password))
 	if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {

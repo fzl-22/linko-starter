@@ -18,6 +18,8 @@ func clearConfigEnv(t *testing.T) {
 	t.Setenv("DB_MAX_IDLE_CONNS", "")
 	t.Setenv("DB_CONN_MAX_LIFETIME", "")
 	t.Setenv("SHUTDOWN_TIMEOUT", "")
+	t.Setenv("NEW_RELIC_LICENSE_KEY", "")
+	t.Setenv("NEW_RELIC_APP_NAME", "")
 	t.Setenv("ENV", "")
 	t.Setenv("LINKO_LOG_FILE", "")
 	t.Setenv("AUTO_MIGRATE", "")
@@ -51,6 +53,12 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	if cfg.ShutdownTimeout != DefaultShutdownTimeout {
 		t.Errorf("ShutdownTimeout = %s, want %s", cfg.ShutdownTimeout, DefaultShutdownTimeout)
 	}
+	if cfg.NewRelicLicenseKey != "" {
+		t.Errorf("NewRelicLicenseKey = %q, want empty by default", cfg.NewRelicLicenseKey)
+	}
+	if cfg.NewRelicAppName != DefaultNewRelicAppName {
+		t.Errorf("NewRelicAppName = %q, want %q", cfg.NewRelicAppName, DefaultNewRelicAppName)
+	}
 	if cfg.Env != "development" {
 		t.Errorf("Env = %q, want development", cfg.Env)
 	}
@@ -68,6 +76,8 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	t.Setenv("DB_MAX_IDLE_CONNS", "20")
 	t.Setenv("DB_CONN_MAX_LIFETIME", "15m")
 	t.Setenv("SHUTDOWN_TIMEOUT", "8s")
+	t.Setenv("NEW_RELIC_LICENSE_KEY", "nr-license-abc")
+	t.Setenv("NEW_RELIC_APP_NAME", "linko-api")
 
 	cfgEnv, err := Load([]string{"-port", "7777"})
 	if err != nil {
@@ -99,6 +109,12 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	}
 	if cfgEnv.ShutdownTimeout != 8*time.Second {
 		t.Errorf("ShutdownTimeout = %s, want 8s", cfgEnv.ShutdownTimeout)
+	}
+	if cfgEnv.NewRelicLicenseKey != "nr-license-abc" {
+		t.Errorf("NewRelicLicenseKey = %q, want nr-license-abc", cfgEnv.NewRelicLicenseKey)
+	}
+	if cfgEnv.NewRelicAppName != "linko-api" {
+		t.Errorf("NewRelicAppName = %q, want linko-api", cfgEnv.NewRelicAppName)
 	}
 }
 

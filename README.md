@@ -1,6 +1,6 @@
 # Linko
 
-This project is refactored from **Linko** (originally from the Logging and Observability in Go course on [Boot.dev](https://www.boot.dev/)) to practice production backend patterns and explore observability tools further (including OpenTelemetry, Prometheus, Grafana, Jaeger, `pprof`, and New Relic).
+This project is refactored from **Linko** (originally from the Logging and Observability in Go course on [Boot.dev](https://www.boot.dev/)) to practice production backend patterns and explore observability tools further (including Prometheus, Grafana, `pprof`, and New Relic).
 
 It has been restructured into a **Modular (Package-by-Feature) Clean Architecture** with manual **Dependency Injection**, **Viper** configuration (with sanitization & validation), **GoFiber v3**, **PostgreSQL 18 + GORM** (using native database-generated **UUIDv7** primary keys and `UUID` audit columns), and **Goose** migrations (with built-in UTC timestamp prefixes and PostgreSQL session advisory locking), while preserving all original features and observability capabilities.
 
@@ -17,9 +17,9 @@ internal/
     errattr/                              # Generic structured slog.Attr error wrapper
   platform/                               # Shared cross-cutting infrastructure
     database/                             # GORM Postgres connector & Goose migrator (with advisory lock)
-    httpserver/                           # GoFiber v3 server + global middlewares (metrics, request ID, slog, OTel)
-    observability/                        # Structured slog logger (tint + lumberjack) & OTel tracer setup
-    security/                             # Bcrypt password hasher (with OTel + stack trace)
+    httpserver/                           # GoFiber v3 server + global middlewares (metrics, request ID, slog, New Relic)
+    observability/                        # Structured slog logger (tint + lumberjack) & New Relic agent setup
+    security/                             # Bcrypt password hasher (with New Relic + stack trace)
   modules/                                # Bounded feature modules (each with Clean Architecture sub-layers)
     user/                                 # User & authentication module
       domain/                             # User entity (UUIDv7), errors, UserRepository & PasswordHasher interfaces
@@ -43,7 +43,7 @@ web/                                      # Embedded frontend UI (index.html)
 
 ## Quick Start
 
-1. **Start infrastructure (PostgreSQL 18, Prometheus, Grafana, Jaeger):**
+1. **Start infrastructure (PostgreSQL 18, Prometheus, Grafana):**
    ```sh
    make docker-up
    ```
@@ -64,12 +64,13 @@ web/                                      # Embedded frontend UI (index.html)
    make test
    ```
 
-5. **Build and run Linko:**
+5. **Build and run Linko (traces → New Relic):**
    ```sh
-   cp .env.example .env # optional
-   make build
-   OTEL_EXPORTER_OTLP_TRACES_INSECURE=true OTEL_SERVICE_NAME=linko ./bin/linko
+   cp .env.example .env # optional; add your NEW_RELIC_LICENSE_KEY there
+   make run
    ```
+
+   See [Tracing with New Relic](#tracing-with-new-relic) for details.
 
 ## Configuration
 
@@ -81,7 +82,37 @@ Linko is configured via environment variables, a `.env` file, or CLI flags (in t
 | `DATABASE_URL` | `postgres://linko:linko@localhost:5432/linko` | PostgreSQL DSN |
 | `ENV` | `development` | Runtime environment (`development`, `staging`, `production`, `test`) |
 | `SHUTDOWN_TIMEOUT` | `10s` | **Single shared deadline** for graceful shutdown (server drain + trace flush). Keep it below Docker's default `docker stop` SIGKILL window (`--time=10`), or extend the window with e.g. `docker stop --time=15`. |
+| `NEW_RELIC_LICENSE_KEY` | *(empty)* | New Relic ingest API key. When empty, Linko starts with tracing disabled. |
+| `NEW_RELIC_APP_NAME` | `linko` | Application name shown in the New Relic UI. |
 | `AUTO_MIGRATE` | `true` | Run Goose migrations on startup |
+
+## Tracing with New Relic
+
+Linko uses New Relic's native Go agent (`github.com/newrelic/go-agent/v3`) together with the official **gofiber v3 plugin** (`github.com/gofiber/contrib/v3/newrelic`) for automatic per-request transactions. It does **not** use OpenTelemetry: there is no OTLP exporter, and the `OTEL_*` variables no longer apply.
+
+The agent is configured like every other setting, through environment variables, `.env`, or CLI flags via Viper. The license key and app name are read into the config; the remaining `NEW_RELIC_*` variables (e.g. `NEW_RELIC_ENABLED`) are picked up by the agent directly from the environment:
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `NEW_RELIC_LICENSE_KEY` | *(empty)* | Ingest API key. **Required** for tracing; when empty Linko starts with tracing disabled. |
+| `NEW_RELIC_APP_NAME` | `linko` | Application name shown in the New Relic UI. |
+| `NEW_RELIC_ENABLED` | `true` (with a key) | Set to `false` to disable the agent. |
+
+To run against New Relic:
+
+```sh
+cp .env.example .env # optional
+# either in .env ...
+NEW_RELIC_LICENSE_KEY=<your-license-key>
+# ... or exported in the shell:
+export NEW_RELIC_LICENSE_KEY=<your-license-key>
+make run
+```
+
+Notes:
+
+- The fiber plugin middleware starts a **transaction per HTTP request** and records it under the route (e.g. `GET /api/urls`). Each handler and repository instruments its work with **segments** (`handler.*`, `repo.*`, `auth.validate_password`), and outbound destination checks are recorded as **external segments** with distributed-tracing headers injected.
+- Trace data leaves your machine to New Relic's cloud, with retention bounded by your plan.
 
 ## Health & Readiness
 

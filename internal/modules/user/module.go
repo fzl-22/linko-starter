@@ -4,7 +4,6 @@ import (
 	"log/slog"
 
 	"github.com/gofiber/fiber/v3"
-	"go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
 
 	userhttp "boot.dev/linko/internal/modules/user/delivery/http"
@@ -19,18 +18,18 @@ type Module struct {
 	handler        *userhttp.Handler
 }
 
-func NewModule(db *gorm.DB, hasher domain.PasswordHasher, logger *slog.Logger, tracer trace.Tracer) *Module {
-	repo := repository.NewPostgresUserRepository(db, tracer)
+func NewModule(db *gorm.DB, hasher domain.PasswordHasher, logger *slog.Logger) *Module {
+	repo := repository.NewPostgresUserRepository(db)
 	uc := usecase.NewAuthUsecase(repo, hasher, logger)
-	return NewModuleFromUsecase(uc, tracer)
+	return NewModuleFromUsecase(uc)
 }
 
-func NewModuleFromUsecase(uc usecase.AuthUsecase, tracer trace.Tracer) *Module {
+func NewModuleFromUsecase(uc usecase.AuthUsecase) *Module {
 	authMW := userhttp.BasicAuth(uc)
 	return &Module{
 		Usecase:        uc,
 		AuthMiddleware: authMW,
-		handler:        userhttp.NewHandler(authMW, tracer),
+		handler:        userhttp.NewHandler(authMW),
 	}
 }
 

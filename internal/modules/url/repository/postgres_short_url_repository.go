@@ -8,7 +8,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
-	"go.opentelemetry.io/otel/trace"
+	"github.com/newrelic/go-agent/v3/newrelic"
 	"gorm.io/gorm"
 
 	"boot.dev/linko/internal/modules/url/domain"
@@ -28,20 +28,19 @@ func (ShortURLModel) TableName() string {
 }
 
 type PostgresShortURLRepository struct {
-	db     *gorm.DB
-	tracer trace.Tracer
+	db *gorm.DB
 }
 
-func NewPostgresShortURLRepository(db *gorm.DB, tracer trace.Tracer) domain.ShortURLRepository {
+func NewPostgresShortURLRepository(db *gorm.DB) domain.ShortURLRepository {
 	return &PostgresShortURLRepository{
-		db:     db,
-		tracer: tracer,
+		db: db,
 	}
 }
 
 func (r *PostgresShortURLRepository) Create(ctx context.Context, shortURL *domain.ShortURL) error {
-	ctx, span := r.tracer.Start(ctx, "repo.short_url.create")
-	defer span.End()
+	if txn := newrelic.FromContext(ctx); txn != nil {
+		defer txn.StartSegment("repo.short_url.create").End()
+	}
 
 	actor := audit.CloneUUID(shortURL.CreatedBy)
 	updatedBy := audit.CloneUUID(shortURL.UpdatedBy)
@@ -76,8 +75,9 @@ func (r *PostgresShortURLRepository) Create(ctx context.Context, shortURL *domai
 }
 
 func (r *PostgresShortURLRepository) GetByShortCode(ctx context.Context, shortCode string) (*domain.ShortURL, error) {
-	ctx, span := r.tracer.Start(ctx, "repo.short_url.get_by_code")
-	defer span.End()
+	if txn := newrelic.FromContext(ctx); txn != nil {
+		defer txn.StartSegment("repo.short_url.get_by_code").End()
+	}
 
 	var model ShortURLModel
 	err := r.db.WithContext(ctx).Where("short_code = ?", shortCode).First(&model).Error
@@ -95,8 +95,9 @@ func (r *PostgresShortURLRepository) GetByShortCode(ctx context.Context, shortCo
 }
 
 func (r *PostgresShortURLRepository) ListRecent(ctx context.Context, limit int) ([]domain.ShortURL, error) {
-	ctx, span := r.tracer.Start(ctx, "repo.short_url.list_recent")
-	defer span.End()
+	if txn := newrelic.FromContext(ctx); txn != nil {
+		defer txn.StartSegment("repo.short_url.list_recent").End()
+	}
 
 	var models []ShortURLModel
 	err := r.db.WithContext(ctx).

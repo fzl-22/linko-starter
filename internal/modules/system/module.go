@@ -5,7 +5,6 @@ import (
 	"sync/atomic"
 
 	"github.com/gofiber/fiber/v3"
-	"go.opentelemetry.io/otel/trace"
 
 	systemhttp "boot.dev/linko/internal/modules/system/delivery/http"
 )
@@ -14,11 +13,11 @@ type Module struct {
 	handler *systemhttp.Handler
 }
 
-func NewModule(env string, cancel context.CancelFunc, authMiddleware fiber.Handler, tracer trace.Tracer) *Module {
+func NewModule(env string, cancel context.CancelFunc, authMiddleware fiber.Handler) *Module {
 	ready := &atomic.Bool{}
 	ready.Store(true)
 	return &Module{
-		handler: systemhttp.NewHandler(env, cancel, authMiddleware, tracer, ready),
+		handler: systemhttp.NewHandler(env, cancel, authMiddleware, ready),
 	}
 }
 

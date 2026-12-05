@@ -7,8 +7,8 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
+	"github.com/newrelic/go-agent/v3/newrelic"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"go.opentelemetry.io/otel/trace"
 
 	"boot.dev/linko/web"
 )
@@ -17,16 +17,14 @@ type Handler struct {
 	env            string
 	cancel         context.CancelFunc
 	authMiddleware fiber.Handler
-	tracer         trace.Tracer
 	ready          *atomic.Bool
 }
 
-func NewHandler(env string, cancel context.CancelFunc, authMiddleware fiber.Handler, tracer trace.Tracer, ready *atomic.Bool) *Handler {
+func NewHandler(env string, cancel context.CancelFunc, authMiddleware fiber.Handler, ready *atomic.Bool) *Handler {
 	return &Handler{
 		env:            env,
 		cancel:         cancel,
 		authMiddleware: authMiddleware,
-		tracer:         tracer,
 		ready:          ready,
 	}
 }
@@ -48,16 +46,18 @@ func (h *Handler) RegisterRoutes(app *fiber.App) {
 }
 
 func (h *Handler) Index(c fiber.Ctx) error {
-	_, span := h.tracer.Start(c.Context(), "handler.index")
-	defer span.End()
+	if txn := newrelic.FromContext(c.Context()); txn != nil {
+		defer txn.StartSegment("handler.index").End()
+	}
 
 	c.Set(fiber.HeaderContentType, "text/html")
 	return c.Status(fiber.StatusOK).SendString(web.IndexHTML)
 }
 
 func (h *Handler) Shutdown(c fiber.Ctx) error {
-	_, span := h.tracer.Start(c.Context(), "handler.shutdown")
-	defer span.End()
+	if txn := newrelic.FromContext(c.Context()); txn != nil {
+		defer txn.StartSegment("handler.shutdown").End()
+	}
 
 	if h.env == "production" {
 		return c.Status(fiber.StatusNotFound).Type("txt", "utf-8").SendString("404 page not found\n")
@@ -71,8 +71,9 @@ func (h *Handler) Shutdown(c fiber.Ctx) error {
 
 // Healthz reports liveness. It returns 200 as long as the process is running.
 func (h *Handler) Healthz(c fiber.Ctx) error {
-	_, span := h.tracer.Start(c.Context(), "handler.healthz")
-	defer span.End()
+	if txn := newrelic.FromContext(c.Context()); txn != nil {
+		defer txn.StartSegment("handler.healthz").End()
+	}
 
 	return c.SendStatus(fiber.StatusOK)
 }
@@ -80,8 +81,9 @@ func (h *Handler) Healthz(c fiber.Ctx) error {
 // Readyz reports readiness. It returns 503 once shutdown has begun so load
 // balancers and orchestrators stop routing traffic before the server goes down.
 func (h *Handler) Readyz(c fiber.Ctx) error {
-	_, span := h.tracer.Start(c.Context(), "handler.readyz")
-	defer span.End()
+	if txn := newrelic.FromContext(c.Context()); txn != nil {
+		defer txn.StartSegment("handler.readyz").End()
+	}
 
 	if h.ready == nil || h.ready.Load() {
 		return c.SendStatus(fiber.StatusOK)

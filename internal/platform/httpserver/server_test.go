@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/trace/noop"
 
 	"boot.dev/linko/internal/modules/system"
 	urlmodule "boot.dev/linko/internal/modules/url"
@@ -66,19 +65,17 @@ func (f *fakeURLUC) GetStats(_ context.Context) (urldomain.RedirectStats, error)
 }
 
 func TestServerModulesIntegration(t *testing.T) {
-	tracer := noop.NewTracerProvider().Tracer("test")
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	urlUC := &fakeURLUC{urls: make(map[string]string)}
 
 	var shutdownCalled atomic.Bool
-	userMod := usermodule.NewModuleFromUsecase(fakeAuthUC{}, tracer)
-	systemMod := system.NewModule("development", func() { shutdownCalled.Store(true) }, userMod.AuthMiddleware, tracer)
-	urlMod := urlmodule.NewModuleFromUsecase(urlUC, userMod.AuthMiddleware, tracer)
+	userMod := usermodule.NewModuleFromUsecase(fakeAuthUC{})
+	systemMod := system.NewModule("development", func() { shutdownCalled.Store(true) }, userMod.AuthMiddleware)
+	urlMod := urlmodule.NewModuleFromUsecase(urlUC, userMod.AuthMiddleware)
 
 	srv := httpserver.New(httpserver.ServerConfig{
 		Port:   0,
 		Logger: logger,
-		Tracer: tracer,
 		Modules: []httpserver.RouteRegistrar{
 			systemMod,
 			userMod,

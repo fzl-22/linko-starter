@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
-	"go.opentelemetry.io/otel/trace"
+	"github.com/newrelic/go-agent/v3/newrelic"
 
 	"boot.dev/linko/internal/modules/url/domain"
 	"boot.dev/linko/internal/modules/url/usecase"
@@ -15,14 +15,12 @@ import (
 type Handler struct {
 	urlUsecase     usecase.URLUsecase
 	authMiddleware fiber.Handler
-	tracer         trace.Tracer
 }
 
-func NewHandler(urlUsecase usecase.URLUsecase, authMiddleware fiber.Handler, tracer trace.Tracer) *Handler {
+func NewHandler(urlUsecase usecase.URLUsecase, authMiddleware fiber.Handler) *Handler {
 	return &Handler{
 		urlUsecase:     urlUsecase,
 		authMiddleware: authMiddleware,
-		tracer:         tracer,
 	}
 }
 
@@ -34,8 +32,9 @@ func (h *Handler) RegisterRoutes(app *fiber.App) {
 }
 
 func (h *Handler) ShortenLink(c fiber.Ctx) error {
-	ctx, span := h.tracer.Start(c.Context(), "handler.shorten_link")
-	defer span.End()
+	if txn := newrelic.FromContext(c.Context()); txn != nil {
+		defer txn.StartSegment("handler.shorten_link").End()
+	}
 
 	userID, _ := middleware.CurrentUserID(c)
 	longURL := strings.Clone(c.FormValue("url"))
@@ -43,7 +42,7 @@ func (h *Handler) ShortenLink(c fiber.Ctx) error {
 		longURL = strings.Clone(c.Query("url"))
 	}
 
-	shortCode, err := h.urlUsecase.Shorten(ctx, userID, longURL)
+	shortCode, err := h.urlUsecase.Shorten(c.Context(), userID, longURL)
 	if err != nil {
 		if errors.Is(err, domain.ErrUnauthorized) {
 			return middleware.HTTPError(c, fiber.StatusUnauthorized, err)
@@ -60,12 +59,13 @@ func (h *Handler) ShortenLink(c fiber.Ctx) error {
 }
 
 func (h *Handler) Redirect(c fiber.Ctx) error {
-	ctx, span := h.tracer.Start(c.Context(), "handler.redirect")
-	defer span.End()
+	if txn := newrelic.FromContext(c.Context()); txn != nil {
+		defer txn.StartSegment("handler.redirect").End()
+	}
 
 	shortCode := strings.Clone(c.Params("shortCode"))
 
-	longURL, err := h.urlUsecase.ResolveAndTrack(ctx, shortCode)
+	longURL, err := h.urlUsecase.ResolveAndTrack(c.Context(), shortCode)
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
 			return middleware.HTTPError(c, fiber.StatusNotFound, domain.ErrNotFound)
@@ -80,10 +80,11 @@ func (h *Handler) Redirect(c fiber.Ctx) error {
 }
 
 func (h *Handler) ListURLs(c fiber.Ctx) error {
-	ctx, span := h.tracer.Start(c.Context(), "handler.list_urls")
-	defer span.End()
+	if txn := newrelic.FromContext(c.Context()); txn != nil {
+		defer txn.StartSegment("handler.list_urls").End()
+	}
 
-	urls, err := h.urlUsecase.List(ctx)
+	urls, err := h.urlUsecase.List(c.Context())
 	if err != nil {
 		return middleware.HTTPError(c, fiber.StatusInternalServerError, err)
 	}
@@ -92,10 +93,11 @@ func (h *Handler) ListURLs(c fiber.Ctx) error {
 }
 
 func (h *Handler) Stats(c fiber.Ctx) error {
-	ctx, span := h.tracer.Start(c.Context(), "handler.stats")
-	defer span.End()
+	if txn := newrelic.FromContext(c.Context()); txn != nil {
+		defer txn.StartSegment("handler.stats").End()
+	}
 
-	stats, err := h.urlUsecase.GetStats(ctx)
+	stats, err := h.urlUsecase.GetStats(c.Context())
 	if err != nil {
 		return middleware.HTTPError(c, fiber.StatusInternalServerError, err)
 	}

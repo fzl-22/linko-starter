@@ -6,37 +6,32 @@ import (
 	"io"
 	"net/http"
 
-	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
-	"go.opentelemetry.io/otel/trace"
+	"github.com/newrelic/go-agent/v3/newrelic"
 
 	"boot.dev/linko/internal/modules/url/domain"
 )
 
 type HTTPDestinationChecker struct {
 	client *http.Client
-	tracer trace.Tracer
 }
 
-func NewHTTPDestinationChecker(tracer trace.Tracer) domain.DestinationChecker {
-	// Instrument the outbound HTTP client for distributed tracing:
-	// - Records an "HTTP GET" client child span with URL, method, and status code attributes.
-	// - Injects trace context headers (e.g., traceparent) into the request so downstream
-	//   OpenTelemetry-enabled services link their spans to the same trace.
+func NewHTTPDestinationChecker() domain.DestinationChecker {
 	return &HTTPDestinationChecker{
-		client: &http.Client{
-			Transport: otelhttp.NewTransport(http.DefaultTransport),
-		},
-		tracer: tracer,
+		client: &http.Client{},
 	}
 }
 
 func (c *HTTPDestinationChecker) Verify(ctx context.Context, targetURL string) error {
-	ctx, span := c.tracer.Start(ctx, "http.verify_destination")
-	defer span.End()
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
+	}
+
+	// Record the outbound call as an external segment and inject New Relic
+	// distributed-tracing headers so downstream services can link their
+	// transactions to the same trace.
+	if txn := newrelic.FromContext(ctx); txn != nil {
+		defer newrelic.StartExternalSegment(txn, req).End()
 	}
 
 	resp, err := c.client.Do(req)

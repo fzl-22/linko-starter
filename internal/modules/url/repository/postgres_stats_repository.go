@@ -6,7 +6,7 @@ import (
 	"log/slog"
 
 	"github.com/google/uuid"
-	"go.opentelemetry.io/otel/trace"
+	"github.com/newrelic/go-agent/v3/newrelic"
 	"gorm.io/gorm"
 
 	"boot.dev/linko/internal/modules/url/domain"
@@ -26,20 +26,19 @@ func (RedirectEventModel) TableName() string {
 }
 
 type PostgresStatsRepository struct {
-	db     *gorm.DB
-	tracer trace.Tracer
+	db *gorm.DB
 }
 
-func NewPostgresStatsRepository(db *gorm.DB, tracer trace.Tracer) domain.StatsRepository {
+func NewPostgresStatsRepository(db *gorm.DB) domain.StatsRepository {
 	return &PostgresStatsRepository{
-		db:     db,
-		tracer: tracer,
+		db: db,
 	}
 }
 
 func (r *PostgresStatsRepository) RecordRedirect(ctx context.Context, shortCode string, bytesSaved int64) error {
-	ctx, span := r.tracer.Start(ctx, "repo.stats.record_redirect")
-	defer span.End()
+	if txn := newrelic.FromContext(ctx); txn != nil {
+		defer txn.StartSegment("repo.stats.record_redirect").End()
+	}
 
 	event := RedirectEventModel{
 		ShortCode:  shortCode,
@@ -55,8 +54,9 @@ func (r *PostgresStatsRepository) RecordRedirect(ctx context.Context, shortCode 
 }
 
 func (r *PostgresStatsRepository) GetStats(ctx context.Context) (domain.RedirectStats, error) {
-	ctx, span := r.tracer.Start(ctx, "repo.stats.get")
-	defer span.End()
+	if txn := newrelic.FromContext(ctx); txn != nil {
+		defer txn.StartSegment("repo.stats.get").End()
+	}
 
 	var result struct {
 		Redirects  int64 `gorm:"column:redirects"`

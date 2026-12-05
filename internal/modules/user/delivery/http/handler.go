@@ -2,18 +2,16 @@ package http
 
 import (
 	"github.com/gofiber/fiber/v3"
-	"go.opentelemetry.io/otel/trace"
+	"github.com/newrelic/go-agent/v3/newrelic"
 )
 
 type Handler struct {
 	authMiddleware fiber.Handler
-	tracer         trace.Tracer
 }
 
-func NewHandler(authMiddleware fiber.Handler, tracer trace.Tracer) *Handler {
+func NewHandler(authMiddleware fiber.Handler) *Handler {
 	return &Handler{
 		authMiddleware: authMiddleware,
-		tracer:         tracer,
 	}
 }
 
@@ -22,8 +20,9 @@ func (h *Handler) RegisterRoutes(app *fiber.App) {
 }
 
 func (h *Handler) Login(c fiber.Ctx) error {
-	_, span := h.tracer.Start(c.Context(), "handler.login")
-	defer span.End()
+	if txn := newrelic.FromContext(c.Context()); txn != nil {
+		defer txn.StartSegment("handler.login").End()
+	}
 
 	return c.Status(fiber.StatusOK).Send(nil)
 }

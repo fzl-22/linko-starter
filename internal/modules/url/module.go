@@ -4,7 +4,6 @@ import (
 	"log/slog"
 
 	"github.com/gofiber/fiber/v3"
-	"go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
 
 	urlhttp "boot.dev/linko/internal/modules/url/delivery/http"
@@ -17,18 +16,18 @@ type Module struct {
 	handler *urlhttp.Handler
 }
 
-func NewModule(db *gorm.DB, authMiddleware fiber.Handler, logger *slog.Logger, tracer trace.Tracer) *Module {
-	shortURLRepo := repository.NewPostgresShortURLRepository(db, tracer)
-	statsRepo := repository.NewPostgresStatsRepository(db, tracer)
-	destChecker := repository.NewHTTPDestinationChecker(tracer)
+func NewModule(db *gorm.DB, authMiddleware fiber.Handler, logger *slog.Logger) *Module {
+	shortURLRepo := repository.NewPostgresShortURLRepository(db)
+	statsRepo := repository.NewPostgresStatsRepository(db)
+	destChecker := repository.NewHTTPDestinationChecker()
 	uc := usecase.NewURLUsecase(shortURLRepo, statsRepo, destChecker, logger)
-	return NewModuleFromUsecase(uc, authMiddleware, tracer)
+	return NewModuleFromUsecase(uc, authMiddleware)
 }
 
-func NewModuleFromUsecase(uc usecase.URLUsecase, authMiddleware fiber.Handler, tracer trace.Tracer) *Module {
+func NewModuleFromUsecase(uc usecase.URLUsecase, authMiddleware fiber.Handler) *Module {
 	return &Module{
 		Usecase: uc,
-		handler: urlhttp.NewHandler(uc, authMiddleware, tracer),
+		handler: urlhttp.NewHandler(uc, authMiddleware),
 	}
 }
 
