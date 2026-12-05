@@ -10,6 +10,7 @@ import (
 	"os"
 
 	"boot.dev/linko/internal/store"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 type server struct {
@@ -24,7 +25,7 @@ func newServer(store store.Store, port int, cancel context.CancelFunc, logger *s
 
 	srv := &http.Server{
 		Addr:    fmt.Sprintf(":%d", port),
-		Handler: requestIDMiddleware(requestLogger(logger)(mux)),
+		Handler: metricsMiddleware(requestIDMiddleware(requestLogger(logger)(mux))),
 	}
 
 	s := &server{
@@ -33,6 +34,8 @@ func newServer(store store.Store, port int, cancel context.CancelFunc, logger *s
 		cancel:     cancel,
 		logger:     logger,
 	}
+
+	mux.Handle("GET /metrics", promhttp.Handler())
 
 	mux.HandleFunc("GET /", s.handlerIndex)
 	mux.Handle("POST /api/login", s.authMiddleware(http.HandlerFunc(s.handlerLogin)))
