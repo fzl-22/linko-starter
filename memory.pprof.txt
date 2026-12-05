@@ -1,0 +1,37 @@
+File: linko
+Type: inuse_space
+Time: 2026-12-05 13:02:44 WIB
+Duration: 30s, Total samples = 3876.76kB 
+Showing nodes accounting for -1742.03kB, 44.94% of 3876.76kB total
+      flat  flat%   sum%        cum   cum%
+-1465.54kB 37.80% 37.80% -1465.54kB 37.80%  compress/flate.newFastEnc (inline)
+ -688.56kB 17.76% 55.56%  -688.56kB 17.76%  compress/flate.(*fastGen).addBlock
+ -655.29kB 16.90% 72.47% -1576.17kB 40.66%  compress/flate.NewWriter (inline)
+  544.67kB 14.05% 58.42%  -920.87kB 23.75%  compress/flate.(*compressor).init
+  522.70kB 13.48% 44.94%   522.70kB 13.48%  internal/bytealg.MakeNoZero
+         0     0% 44.94% -1576.17kB 40.66%  bufio.(*Writer).Flush
+         0     0% 44.94%  -688.56kB 17.76%  compress/flate.(*Writer).Close (inline)
+         0     0% 44.94%  -688.56kB 17.76%  compress/flate.(*compressor).close
+         0     0% 44.94%  -688.56kB 17.76%  compress/flate.(*compressor).deflateFast
+         0     0% 44.94%  -688.56kB 17.76%  compress/flate.(*fastEncL6).encode
+         0     0% 44.94%  -688.56kB 17.76%  compress/gzip.(*Writer).Close
+         0     0% 44.94% -1576.17kB 40.66%  compress/gzip.(*Writer).Write
+         0     0% 44.94% -2264.73kB 58.42%  github.com/prometheus/client_golang/prometheus/promhttp.HandlerForTransactional.func1
+         0     0% 44.94% -2264.73kB 58.42%  github.com/prometheus/client_golang/prometheus/promhttp.InstrumentHandlerCounter.func1
+         0     0% 44.94% -2264.73kB 58.42%  github.com/prometheus/client_golang/prometheus/promhttp.InstrumentHandlerInFlight.func1
+         0     0% 44.94%  -688.56kB 17.76%  github.com/prometheus/client_golang/prometheus/promhttp.negotiateEncodingWriter.func3
+         0     0% 44.94% -1576.17kB 40.66%  github.com/prometheus/common/expfmt.MetricFamilyToText
+         0     0% 44.94% -1576.17kB 40.66%  github.com/prometheus/common/expfmt.MetricFamilyToText.func1
+         0     0% 44.94% -1576.17kB 40.66%  github.com/prometheus/common/expfmt.NewEncoder.func7
+         0     0% 44.94% -1576.17kB 40.66%  github.com/prometheus/common/expfmt.encoderCloser.Encode
+         0     0% 44.94%   522.70kB 13.48%  main.(*server).handlerRedirect
+         0     0% 44.94% -1742.03kB 44.94%  main.metricsMiddleware.func1
+         0     0% 44.94% -1742.03kB 44.94%  main.requestIDMiddleware.func1
+         0     0% 44.94% -1742.03kB 44.94%  main.requestLogger.func1.func1
+         0     0% 44.94% -1742.03kB 44.94%  net/http.(*ServeMux).ServeHTTP
+         0     0% 44.94% -1742.03kB 44.94%  net/http.(*conn).serve
+         0     0% 44.94% -1742.03kB 44.94%  net/http.HandlerFunc.ServeHTTP
+         0     0% 44.94% -1742.03kB 44.94%  net/http.serverHandler.ServeHTTP
+         0     0% 44.94%   522.70kB 13.48%  strings.(*Builder).Grow
+         0     0% 44.94%   522.70kB 13.48%  strings.(*Builder).grow
+         0     0% 44.94%   522.70kB 13.48%  strings.Repeat
