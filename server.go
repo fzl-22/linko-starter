@@ -12,6 +12,7 @@ import (
 
 	"boot.dev/linko/internal/store"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 type server struct {
@@ -26,7 +27,7 @@ func newServer(store store.Store, port int, cancel context.CancelFunc, logger *s
 
 	srv := &http.Server{
 		Addr:    fmt.Sprintf(":%d", port),
-		Handler: metricsMiddleware(requestIDMiddleware(requestLogger(logger)(mux))),
+		Handler: metricsMiddleware(requestIDMiddleware(requestLogger(logger)(otelhttp.NewHandler(mux, "http.server")))),
 	}
 
 	s := &server{
@@ -71,6 +72,9 @@ func (s *server) shutdown(ctx context.Context) error {
 }
 
 func (s *server) handlerShutdown(w http.ResponseWriter, r *http.Request) {
+	_, span := tracer.Start(r.Context(), "handler.shutdown")
+	defer span.End()
+
 	if os.Getenv("ENV") == "production" {
 		http.NotFound(w, r)
 		return

@@ -151,8 +151,9 @@ func run(ctx context.Context, cancel context.CancelFunc, httpPort int, dataDir s
 		hostname = "unknown"
 	}
 
-	logFile := strings.TrimSpace(os.Getenv("LINKO_LOG_FILE"))
+	tpShutdown, err := initTracing(context.Background())
 
+	logFile := strings.TrimSpace(os.Getenv("LINKO_LOG_FILE"))
 	logger, closeLogger, err := initializeLogger(logFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to initialize logger: %v\n", err)
@@ -170,6 +171,12 @@ func run(ctx context.Context, cancel context.CancelFunc, httpPort int, dataDir s
 		err := closeLogger()
 		if err != nil {
 			logger.Error("logger cleanup error", slog.Any("error", err))
+		}
+	}()
+	defer func() {
+		err := tpShutdown(ctx)
+		if err != nil {
+			logger.Error("trace provider shutdown error", slog.Any("error", err))
 		}
 	}()
 
