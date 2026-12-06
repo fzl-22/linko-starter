@@ -31,6 +31,7 @@ const (
 	DefaultDBMaxIdleConns                               = 10
 	DefaultDBConnMaxLifetime                            = 5 * time.Minute
 	DefaultShutdownTimeout                              = 10 * time.Second
+	DefaultShutdownDrainDelay                           = 2 * time.Second
 	DefaultNewRelicAppName                              = "linko"
 	DefaultNewRelicAppLogForwardingEnabled              = true
 	DefaultNewRelicAIMonitoringEnabled                  = false
@@ -43,12 +44,19 @@ const (
 	MaxNewRelicCustomInsightsEventsSamples = 100000
 )
 
-var allowedEnvs = []string{"development", "staging", "production", "test"}
+var (
+	allowedEnvs      = []string{"development", "staging", "production", "test"}
+	allowedLogLevels = []string{"debug", "info", "warn", "error"}
+)
 
 var envAliases = map[string]string{
 	"dev":   "development",
 	"stage": "staging",
 	"prod":  "production",
+}
+
+var logLevelAliases = map[string]string{
+	"warning": "warn",
 }
 
 type Config struct {
@@ -63,12 +71,14 @@ type Config struct {
 	DBMaxIdleConns                               int           `mapstructure:"DB_MAX_IDLE_CONNS"`
 	DBConnMaxLifetime                            time.Duration `mapstructure:"DB_CONN_MAX_LIFETIME"`
 	ShutdownTimeout                              time.Duration `mapstructure:"SHUTDOWN_TIMEOUT"`
+	ShutdownDrainDelay                           time.Duration `mapstructure:"SHUTDOWN_DRAIN_DELAY"`
 	NewRelicLicenseKey                           string        `mapstructure:"NEW_RELIC_LICENSE_KEY"`
 	NewRelicAppName                              string        `mapstructure:"NEW_RELIC_APP_NAME"`
 	NewRelicAppLogForwardingEnabled              bool          `mapstructure:"NEW_RELIC_APP_LOG_FORWARDING_ENABLED"`
 	NewRelicAIMonitoringEnabled                  bool          `mapstructure:"NEW_RELIC_AI_MONITORING_ENABLED"`
 	NewRelicCustomInsightsEventsMaxSamplesStored int           `mapstructure:"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED"`
 	Env                                          string        `mapstructure:"ENV"`
+	LogLevel                                     string        `mapstructure:"LOG_LEVEL"`
 	Hostname                                     string        `mapstructure:"-"`
 	LogFile                                      string        `mapstructure:"LINKO_LOG_FILE"`
 	AutoMigrate                                  bool          `mapstructure:"AUTO_MIGRATE"`
@@ -88,12 +98,14 @@ func Load(args []string) (Config, error) {
 	v.SetDefault("DB_MAX_IDLE_CONNS", DefaultDBMaxIdleConns)
 	v.SetDefault("DB_CONN_MAX_LIFETIME", DefaultDBConnMaxLifetime)
 	v.SetDefault("SHUTDOWN_TIMEOUT", DefaultShutdownTimeout)
+	v.SetDefault("SHUTDOWN_DRAIN_DELAY", DefaultShutdownDrainDelay)
 	v.SetDefault("NEW_RELIC_LICENSE_KEY", "")
 	v.SetDefault("NEW_RELIC_APP_NAME", DefaultNewRelicAppName)
 	v.SetDefault("NEW_RELIC_APP_LOG_FORWARDING_ENABLED", DefaultNewRelicAppLogForwardingEnabled)
 	v.SetDefault("NEW_RELIC_AI_MONITORING_ENABLED", DefaultNewRelicAIMonitoringEnabled)
 	v.SetDefault("NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED", DefaultNewRelicCustomInsightsEventsMaxSamplesStored)
 	v.SetDefault("ENV", DefaultEnv)
+	v.SetDefault("LOG_LEVEL", "")
 	v.SetDefault("LINKO_LOG_FILE", "")
 	v.SetDefault("AUTO_MIGRATE", true)
 
@@ -124,12 +136,14 @@ func Load(args []string) (Config, error) {
 		"DB_MAX_IDLE_CONNS",
 		"DB_CONN_MAX_LIFETIME",
 		"SHUTDOWN_TIMEOUT",
+		"SHUTDOWN_DRAIN_DELAY",
 		"NEW_RELIC_LICENSE_KEY",
 		"NEW_RELIC_APP_NAME",
 		"NEW_RELIC_APP_LOG_FORWARDING_ENABLED",
 		"NEW_RELIC_AI_MONITORING_ENABLED",
 		"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED",
 		"ENV",
+		"LOG_LEVEL",
 		"LINKO_LOG_FILE",
 		"AUTO_MIGRATE",
 	}
@@ -194,7 +208,7 @@ func (c Config) DatabaseURL() string {
 	return u.String()
 }
 
-// Sanitize trims whitespace, normalizes environment names/aliases, and cleans file paths.
+// Sanitize trims whitespace, normalizes environment/log-level names, and cleans file paths.
 func (c *Config) Sanitize() {
 	c.DBUser = strings.TrimSpace(c.DBUser)
 	c.DBPassword = strings.TrimSpace(c.DBPassword)
@@ -206,6 +220,18 @@ func (c *Config) Sanitize() {
 		c.Env = DefaultEnv
 	} else if canonical, ok := envAliases[c.Env]; ok {
 		c.Env = canonical
+	}
+
+	c.LogLevel = strings.ToLower(strings.TrimSpace(c.LogLevel))
+	if canonical, ok := logLevelAliases[c.LogLevel]; ok {
+		c.LogLevel = canonical
+	}
+	if c.LogLevel == "" {
+		if c.Env == "production" {
+			c.LogLevel = "info"
+		} else {
+			c.LogLevel = "debug"
+		}
 	}
 
 	c.LogFile = strings.TrimSpace(c.LogFile)
@@ -235,6 +261,10 @@ func (c Config) Validate() error {
 
 	if !slices.Contains(allowedEnvs, c.Env) {
 		errs = append(errs, fmt.Errorf("env must be one of %v, got %q", allowedEnvs, c.Env))
+	}
+
+	if !slices.Contains(allowedLogLevels, c.LogLevel) {
+		errs = append(errs, fmt.Errorf("LOG_LEVEL must be one of %v, got %q", allowedLogLevels, c.LogLevel))
 	}
 
 	for _, f := range []struct{ name, value string }{
@@ -278,6 +308,12 @@ func (c Config) Validate() error {
 
 	if c.ShutdownTimeout <= 0 {
 		errs = append(errs, fmt.Errorf("SHUTDOWN_TIMEOUT must be > 0, got %s", c.ShutdownTimeout))
+	}
+
+	if c.ShutdownDrainDelay < 0 {
+		errs = append(errs, fmt.Errorf("SHUTDOWN_DRAIN_DELAY must be >= 0, got %s", c.ShutdownDrainDelay))
+	} else if c.ShutdownTimeout > 0 && c.ShutdownDrainDelay >= c.ShutdownTimeout {
+		errs = append(errs, fmt.Errorf("SHUTDOWN_DRAIN_DELAY (%s) must be less than SHUTDOWN_TIMEOUT (%s)", c.ShutdownDrainDelay, c.ShutdownTimeout))
 	}
 
 	if c.NewRelicLicenseKey != "" {

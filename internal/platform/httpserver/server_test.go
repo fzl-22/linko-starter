@@ -3,6 +3,7 @@ package httpserver_test
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -101,10 +102,25 @@ func TestServerModulesIntegration(t *testing.T) {
 		t.Fatalf("newrelic.NewApplication: %v", err)
 	}
 
-	var shutdownCalled atomic.Bool
+	var (
+		shutdownCalled atomic.Bool
+		dbHealthy      atomic.Bool
+	)
+	dbHealthy.Store(true)
+
 	probeMod := &txProbeModule{}
 	userMod := usermodule.NewModuleFromUsecase(fakeAuthUC{})
-	systemMod := system.NewModule("development", func() { shutdownCalled.Store(true) }, userMod.AuthMiddleware)
+	systemMod := system.NewModule(
+		"development",
+		func() { shutdownCalled.Store(true) },
+		userMod.AuthMiddleware,
+		func(_ context.Context) error {
+			if !dbHealthy.Load() {
+				return errors.New("postgres down")
+			}
+			return nil
+		},
+	)
 	urlMod := urlmodule.NewModuleFromUsecase(urlUC, userMod.AuthMiddleware)
 
 	srv := httpserver.New(httpserver.ServerConfig{
@@ -131,7 +147,7 @@ func TestServerModulesIntegration(t *testing.T) {
 		t.Error("expected New Relic transaction on GET /")
 	}
 
-	// 2. GET /healthz and /readyz
+	// 2. GET /healthz and /readyz (healthy DB -> 200, unhealthy DB -> 503, recovered DB -> 200)
 	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz status=%v err=%v", resp.StatusCode, err)
@@ -142,6 +158,21 @@ func TestServerModulesIntegration(t *testing.T) {
 	}
 	if probeMod.sawTxnOnHealthz.Load() {
 		t.Error("expected /healthz and /readyz to skip New Relic transactions")
+	}
+
+	dbHealthy.Store(false)
+	resp, _ = app.Test(httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("GET /readyz with down DB status = %d, want 503", resp.StatusCode)
+	}
+	resp, _ = app.Test(httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /healthz with down DB status = %d, want 200", resp.StatusCode)
+	}
+	dbHealthy.Store(true)
+	resp, _ = app.Test(httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /readyz after DB recovery status = %d, want 200", resp.StatusCode)
 	}
 
 	// 3. POST /api/login unauthorized vs authorized

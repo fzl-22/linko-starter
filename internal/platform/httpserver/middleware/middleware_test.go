@@ -59,6 +59,19 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 	app.Use(RequestID())
 	app.Use(RequestLogger(logger))
 
+	app.Get("/healthz", func(c fiber.Ctx) error {
+		return c.SendStatus(fiber.StatusOK)
+	})
+	var readyErr error
+	app.Get("/readyz", func(c fiber.Ctx) error {
+		if readyErr != nil {
+			if logCtx := GetLogContext(c); logCtx != nil {
+				logCtx.Error = readyErr
+			}
+			return c.SendStatus(fiber.StatusServiceUnavailable)
+		}
+		return c.SendStatus(fiber.StatusOK)
+	})
 	app.Get("/api/stats", func(c fiber.Ctx) error {
 		return c.Status(fiber.StatusOK).SendString(`{"redirects":1}`)
 	})
@@ -74,6 +87,29 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 		return HTTPError(c, fiber.StatusBadRequest, errors.New("missing url parameter"))
 	})
 
+	// 1. Healthy /healthz and /readyz probes must not spam access logs.
+	if resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/healthz", nil)); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /healthz status=%d err=%v", resp.StatusCode, err)
+	}
+	if resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/readyz", nil)); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /readyz status=%d err=%v", resp.StatusCode, err)
+	}
+	if logBuf.Len() != 0 {
+		t.Errorf("expected healthy probes to emit no access logs, got %s", logBuf.String())
+	}
+
+	// 2. Unhealthy /readyz with a dependency error must be logged at WARN.
+	readyErr = errors.New("postgres connection refused")
+	if resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/readyz", nil)); err != nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("unhealthy GET /readyz status=%d err=%v", resp.StatusCode, err)
+	}
+	if !strings.Contains(logBuf.String(), `"level":"WARN"`) || !strings.Contains(logBuf.String(), "postgres connection refused") {
+		t.Errorf("expected WARN log for failed /readyz dependency check, got %s", logBuf.String())
+	}
+	readyErr = nil
+	logBuf.Reset()
+
+	// 3. Normal /api/stats request logs with request_id.
 	req := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
 	req.Header.Set(RequestIDHeader, "REQ-123")
 	resp, err := app.Test(req)
@@ -90,7 +126,7 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 		t.Errorf("expected request_id in log, got %s", logBuf.String())
 	}
 
-	// Malformed/oversized X-Request-ID is replaced with a fresh safe ID.
+	// 4. Malformed/oversized X-Request-ID is replaced with a fresh safe ID.
 	badIDReq := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
 	badIDReq.Header.Set(RequestIDHeader, strings.Repeat("a", 200))
 	badIDResp, err := app.Test(badIDReq)
@@ -101,7 +137,7 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 		t.Errorf("oversized X-Request-ID not replaced properly, got len=%d", len(got))
 	}
 
-	// Verify 500 masks internal error in response body while logging it
+	// 5. Verify 500 masks internal error in response body while logging it.
 	logBuf.Reset()
 	resp500, err := app.Test(httptest.NewRequest(http.MethodGet, "/secret", nil))
 	if err != nil {
@@ -115,7 +151,7 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 		t.Errorf("expected raw error in log context, got %s", logBuf.String())
 	}
 
-	// Verify 400 preserves original error message
+	// 6. Verify 400 preserves original error message.
 	resp400, err := app.Test(httptest.NewRequest(http.MethodGet, "/bad", nil))
 	if err != nil {
 		t.Fatalf("app.Test /bad failed: %v", err)

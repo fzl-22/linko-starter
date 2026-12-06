@@ -22,12 +22,14 @@ func clearConfigEnv(t *testing.T) {
 	t.Setenv("DB_MAX_IDLE_CONNS", "")
 	t.Setenv("DB_CONN_MAX_LIFETIME", "")
 	t.Setenv("SHUTDOWN_TIMEOUT", "")
+	t.Setenv("SHUTDOWN_DRAIN_DELAY", "")
 	t.Setenv("NEW_RELIC_LICENSE_KEY", "")
 	t.Setenv("NEW_RELIC_APP_NAME", "")
 	t.Setenv("NEW_RELIC_APP_LOG_FORWARDING_ENABLED", "")
 	t.Setenv("NEW_RELIC_AI_MONITORING_ENABLED", "")
 	t.Setenv("NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED", "")
 	t.Setenv("ENV", "")
+	t.Setenv("LOG_LEVEL", "")
 	t.Setenv("LINKO_LOG_FILE", "")
 	t.Setenv("AUTO_MIGRATE", "")
 }
@@ -75,6 +77,9 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	if cfg.ShutdownTimeout != DefaultShutdownTimeout {
 		t.Errorf("ShutdownTimeout = %s, want %s", cfg.ShutdownTimeout, DefaultShutdownTimeout)
 	}
+	if cfg.ShutdownDrainDelay != DefaultShutdownDrainDelay {
+		t.Errorf("ShutdownDrainDelay = %s, want %s", cfg.ShutdownDrainDelay, DefaultShutdownDrainDelay)
+	}
 	if cfg.NewRelicLicenseKey != "" {
 		t.Errorf("NewRelicLicenseKey = %q, want empty by default", cfg.NewRelicLicenseKey)
 	}
@@ -92,6 +97,9 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	}
 	if cfg.Env != "development" {
 		t.Errorf("Env = %q, want development", cfg.Env)
+	}
+	if cfg.LogLevel != "debug" {
+		t.Errorf("LogLevel = %q, want debug in development", cfg.LogLevel)
 	}
 	if !cfg.AutoMigrate {
 		t.Errorf("AutoMigrate = false, want true")
@@ -113,6 +121,7 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	t.Setenv("DB_MAX_IDLE_CONNS", "20")
 	t.Setenv("DB_CONN_MAX_LIFETIME", "15m")
 	t.Setenv("SHUTDOWN_TIMEOUT", "8s")
+	t.Setenv("SHUTDOWN_DRAIN_DELAY", "3s")
 	t.Setenv("NEW_RELIC_LICENSE_KEY", testNRLicenseKey)
 	t.Setenv("NEW_RELIC_APP_NAME", "linko-api")
 	t.Setenv("NEW_RELIC_APP_LOG_FORWARDING_ENABLED", "false")
@@ -128,6 +137,9 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	}
 	if cfgEnv.Env != "production" {
 		t.Errorf("Env = %q, want production", cfgEnv.Env)
+	}
+	if cfgEnv.LogLevel != "info" {
+		t.Errorf("LogLevel = %q, want info default when ENV=production", cfgEnv.LogLevel)
 	}
 	if cfgEnv.AutoMigrate {
 		t.Errorf("AutoMigrate = true, want false")
@@ -168,6 +180,9 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	if cfgEnv.ShutdownTimeout != 8*time.Second {
 		t.Errorf("ShutdownTimeout = %s, want 8s", cfgEnv.ShutdownTimeout)
 	}
+	if cfgEnv.ShutdownDrainDelay != 3*time.Second {
+		t.Errorf("ShutdownDrainDelay = %s, want 3s", cfgEnv.ShutdownDrainDelay)
+	}
 	if cfgEnv.NewRelicLicenseKey != testNRLicenseKey {
 		t.Errorf("NewRelicLicenseKey = %q, want %q", cfgEnv.NewRelicLicenseKey, testNRLicenseKey)
 	}
@@ -190,7 +205,7 @@ func TestLoadDotEnvFile(t *testing.T) {
 
 	envFile := filepath.Join(t.TempDir(), ".env")
 	// Section headers and comments must be ignored by the env parser.
-	content := "# Server\nPORT=9123\n\n# Database\nDB_USER=admin\nDB_HOST=db.local\nDB_PORT=5544\nDB_NAME=linko_test\nDB_SSL_ENABLED=true\nDB_MAX_OPEN_CONNS=40\nDB_MAX_IDLE_CONNS=15\nDB_CONN_MAX_LIFETIME=10m\n\n# Runtime\nENV=staging\nAUTO_MIGRATE=false\n"
+	content := "# Server\nPORT=9123\n\n# Database\nDB_USER=admin\nDB_HOST=db.local\nDB_PORT=5544\nDB_NAME=linko_test\nDB_SSL_ENABLED=true\nDB_MAX_OPEN_CONNS=40\nDB_MAX_IDLE_CONNS=15\nDB_CONN_MAX_LIFETIME=10m\n\n# Runtime\nENV=staging\nLOG_LEVEL=warn\nAUTO_MIGRATE=false\n"
 	if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
 		t.Fatalf("write temp .env: %v", err)
 	}
@@ -205,6 +220,9 @@ func TestLoadDotEnvFile(t *testing.T) {
 	}
 	if cfg.Env != "staging" {
 		t.Errorf("Env = %q, want staging", cfg.Env)
+	}
+	if cfg.LogLevel != "warn" {
+		t.Errorf("LogLevel = %q, want warn", cfg.LogLevel)
 	}
 	if cfg.AutoMigrate {
 		t.Errorf("AutoMigrate = true, want false")
@@ -265,6 +283,7 @@ func TestConfigSanitization(t *testing.T) {
 	clearConfigEnv(t)
 
 	t.Setenv("ENV", "  PROD  ")
+	t.Setenv("LOG_LEVEL", "  WARNING  ")
 	t.Setenv("LINKO_LOG_FILE", "  ./logs//app.log  ")
 	t.Setenv("DB_HOST", "  localhost  ")
 	t.Setenv("DB_USER", "  linko  ")
@@ -277,6 +296,9 @@ func TestConfigSanitization(t *testing.T) {
 	}
 	if cfg.Env != "production" {
 		t.Errorf("Env = %q, want %q", cfg.Env, "production")
+	}
+	if cfg.LogLevel != "warn" {
+		t.Errorf("LogLevel = %q, want %q", cfg.LogLevel, "warn")
 	}
 	if cfg.DBHost != "localhost" {
 		t.Errorf("DBHost = %q, want trimmed %q", cfg.DBHost, "localhost")
@@ -324,6 +346,11 @@ func TestConfigValidationErrors(t *testing.T) {
 			name:       "invalid env name",
 			env:        map[string]string{"ENV": "mars"},
 			wantErrSub: "env must be one of",
+		},
+		{
+			name:       "invalid log level",
+			env:        map[string]string{"LOG_LEVEL": "verbose"},
+			wantErrSub: "LOG_LEVEL must be one of",
 		},
 		{
 			name:       "empty db host",
@@ -379,6 +406,16 @@ func TestConfigValidationErrors(t *testing.T) {
 			name:       "shutdown timeout <= 0",
 			env:        map[string]string{"SHUTDOWN_TIMEOUT": "0s"},
 			wantErrSub: "SHUTDOWN_TIMEOUT must be > 0",
+		},
+		{
+			name:       "shutdown drain delay negative",
+			env:        map[string]string{"SHUTDOWN_DRAIN_DELAY": "-1s"},
+			wantErrSub: "SHUTDOWN_DRAIN_DELAY must be >= 0",
+		},
+		{
+			name:       "shutdown drain delay >= shutdown timeout",
+			env:        map[string]string{"SHUTDOWN_TIMEOUT": "5s", "SHUTDOWN_DRAIN_DELAY": "5s"},
+			wantErrSub: "SHUTDOWN_DRAIN_DELAY (5s) must be less than SHUTDOWN_TIMEOUT (5s)",
 		},
 		{
 			name:       "new relic license key wrong length",

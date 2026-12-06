@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -53,6 +54,18 @@ func NewPostgresDB(ctx context.Context, cfg Config) (*gorm.DB, func() error, err
 	}
 
 	return db, sqlDB.Close, nil
+}
+
+// Ping verifies live connectivity to the underlying sql.DB pool.
+func Ping(ctx context.Context, db *gorm.DB) error {
+	if db == nil {
+		return errors.New("database is nil")
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		return fmt.Errorf("get sql.DB: %w", err)
+	}
+	return sqlDB.PingContext(ctx)
 }
 
 // ApplySSLMode enforces sslmode on a PostgreSQL DSN based on sslEnabled.

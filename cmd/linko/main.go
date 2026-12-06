@@ -21,10 +21,8 @@ import (
 )
 
 func main() {
-	// A single shared deadline for the whole shutdown sequence (server +
-	// tracing), configurable via SHUTDOWN_TIMEOUT. Previously each phase had
-	// its own hard-coded 5s budget, which could add up to ~10s and exceed
-	// Docker's default `docker stop` SIGKILL window (10s) mid-flush.
+	// A single shared deadline for the whole shutdown sequence (pre-drain wait +
+	// server drain + New Relic flush), configurable via SHUTDOWN_TIMEOUT.
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
@@ -77,6 +75,7 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 	logger, closeLogger, err = observability.NewLogger(observability.LoggerConfig{
 		LogFile:               cfg.LogFile,
 		Env:                   cfg.Env,
+		Level:                 cfg.LogLevel,
 		Hostname:              cfg.Hostname,
 		NewRelic:              nrApp,
 		NewRelicLogForwarding: cfg.NewRelicAppLogForwardingEnabled,
@@ -118,7 +117,14 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 	passwordHasher := security.NewBcryptHasher()
 
 	userMod := usermodule.NewModule(db, passwordHasher, logger)
-	systemMod := system.NewModule(cfg.Env, cancel, userMod.AuthMiddleware)
+	systemMod := system.NewModule(
+		cfg.Env,
+		cancel,
+		userMod.AuthMiddleware,
+		func(pingCtx context.Context) error {
+			return database.Ping(pingCtx, db)
+		},
+	)
 	urlMod := urlmodule.NewModule(db, userMod.AuthMiddleware, logger)
 
 	// Note: urlMod registers the catch-all GET /:shortCode route, so it is registered last.
@@ -153,12 +159,29 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		systemMod.MarkShuttingDown()
 	}
 
-	// One shared deadline for server shutdown and the New Relic flush; remaining
-	// time carries over between phases instead of each getting its own budget.
+	// One shared deadline for pre-drain propagation, server shutdown, and the New
+	// Relic flush; remaining time carries over between phases instead of each
+	// getting its own unbounded budget.
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer shutdownCancel()
 
-	logger.Debug("Linko is shutting down")
+	logger.Info("Linko is shutting down",
+		slog.Duration("drain_delay", cfg.ShutdownDrainDelay),
+		slog.Duration("shutdown_timeout", cfg.ShutdownTimeout),
+	)
+
+	// Keep the HTTP listener open briefly after /readyz flips to 503 so load
+	// balancers and orchestrator endpoints stop routing new connections before
+	// the listener closes.
+	if cfg.ShutdownDrainDelay > 0 {
+		drainTimer := time.NewTimer(cfg.ShutdownDrainDelay)
+		select {
+		case <-drainTimer.C:
+		case <-shutdownCtx.Done():
+			drainTimer.Stop()
+		}
+	}
+
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("failed to shutdown server", slog.Any("error", err))
 		return 1

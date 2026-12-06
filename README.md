@@ -18,7 +18,7 @@ internal/
   platform/                               # Shared cross-cutting infrastructure
     database/                             # GORM Postgres connector, New Relic datastore plugin & Goose migrator
     httpserver/                           # GoFiber v3 server + global middlewares (probes, New Relic, request ID, slog)
-    observability/                        # Context-aware slog (tint + lumberjack + New Relic Logs), redaction & NoticeError
+    observability/                        # Context-aware slog (tint/JSON + lumberjack + New Relic Logs), redaction & NoticeError
     security/                             # Bcrypt password hasher (with New Relic segment + stack trace)
   modules/                                # Bounded feature modules (each with Clean Architecture sub-layers)
     user/                                 # User & authentication module
@@ -30,10 +30,10 @@ internal/
     url/                                  # URL shortening, redirect & stats module
       domain/                             # ShortURL (UUIDv7), RedirectStats, repository & DestinationChecker interfaces
       usecase/                            # URLUsecase business logic
-      repository/                         # PostgresShortURLRepository, PostgresStatsRepository & HTTPDestinationChecker
+      repository/                         # PostgresShortURLRepository, PostgresStatsRepository & SSRF-safe HTTPDestinationChecker
       delivery/http/                      # /api/shorten, /api/urls, /api/stats, /:shortCode handlers
       module.go                           # Module DI constructor & RouteRegistrar
-    system/                               # UI, health probes, & debug diagnostics module
+    system/                               # UI, health/DB-readiness probes, & debug diagnostics module
       delivery/http/                      # /, /healthz, /readyz, /debug/shutdown, /debug/pprof/* handlers
       module.go                           # Module DI constructor & RouteRegistrar
 migrations/                               # Timestamped SQL migrations managed by Goose
@@ -76,7 +76,7 @@ web/                                      # Embedded frontend UI (index.html)
 
 The `Dockerfile` is a multi-stage build: a `golang:1.27-alpine` builder produces a static binary (`CGO_ENABLED=0`) stamped with `GitSHA` and `BuildTime` via `-ldflags`, and the runtime image is a minimal Alpine with `ca-certificates` (for HTTPS calls to New Relic ingest and destination URL checks) and `tzdata`, running as a non-root user.
 
-`stop_grace_period` in `docker-compose.yaml` is set to `15s` — keep it above `SHUTDOWN_TIMEOUT` (`10s` default) so HTTP connection draining and the New Relic telemetry flush finish before Docker sends `SIGKILL`.
+`stop_grace_period` in `docker-compose.yaml` is set to `15s` — keep it above `SHUTDOWN_TIMEOUT` (`10s` default, which encompasses `SHUTDOWN_DRAIN_DELAY` + HTTP request draining + New Relic telemetry flush) so cleanup finishes before Docker sends `SIGKILL`.
 
 To rebuild and tail logs for just the app container:
 
@@ -103,8 +103,10 @@ Linko is configured via `.env`, environment variables, or CLI flags (later sourc
 | `DB_MAX_IDLE_CONNS` | `10` | Maximum idle PostgreSQL connections (`<= DB_MAX_OPEN_CONNS`) |
 | `DB_CONN_MAX_LIFETIME` | `5m` | Maximum lifetime of a pooled connection |
 | `ENV` | `development` | Runtime environment (`development`, `staging`, `production`, `test`; aliases `dev`, `stage`, `prod`) |
+| `LOG_LEVEL` | `info` (`prod`) / `debug` (other) | Minimum log level (`debug`, `info`, `warn`, `error`; alias `warning`) |
 | `LINKO_LOG_FILE` | *(empty)* | Optional path for JSON rotating file logs via Lumberjack |
-| `SHUTDOWN_TIMEOUT` | `10s` | Shared deadline for graceful HTTP drain + New Relic trace/log flush |
+| `SHUTDOWN_DRAIN_DELAY` | `2s` | Pre-drain wait after `/readyz` flips to `503` before closing the HTTP listener (`< SHUTDOWN_TIMEOUT`) |
+| `SHUTDOWN_TIMEOUT` | `10s` | Shared deadline for `SHUTDOWN_DRAIN_DELAY` + graceful HTTP drain + New Relic trace/log flush |
 | `AUTO_MIGRATE` | `true` | Run Goose migrations on startup under a PostgreSQL session advisory lock (`--auto-migrate`) |
 | `NEW_RELIC_LICENSE_KEY` | *(empty)* | 40-character New Relic ingest key. When empty, Linko runs with New Relic disabled. |
 | `NEW_RELIC_APP_NAME` | `linko` | Application name in New Relic (supports up to 3 `;`-separated rollup names) |
@@ -128,7 +130,7 @@ flowchart LR
         MW --> Handlers["HTTP Handlers & Auth (Custom Segments)"]
         Handlers --> Usecases["Clean Architecture Usecases (slog InfoContext / ErrorContext)"]
         Usecases --> GORM["GORM + newRelicPlugin (DatastoreSegments)"]
-        Usecases --> HTTPOut["HTTPDestinationChecker (NewRoundTripper ExternalSegments)"]
+        Usecases --> HTTPOut["HTTPDestinationChecker (SSRF-Safe + NewRoundTripper)"]
         MW --> Slog["slog Multi-Pipeline (WrapContextHandler + ReplaceAttr)"]
         Usecases --> Slog
         Handlers -->|"5xx HTTPError -> NoticeError"| NRSDK["New Relic Go Agent (APM + Runtime + Trace + Log Buffers)"]
@@ -138,9 +140,9 @@ flowchart LR
     end
 
     GORM -->|"SQL"| PG[("PostgreSQL 18")]
-    HTTPOut -->|"GET + W3C traceparent"| ExtURL["Target Long URL"]
+    HTTPOut -->|"HEAD/GET + W3C traceparent"| ExtURL["Target Long URL"]
 
-    Slog -->|"DBG+ colored text"| Stderr["Container stderr (tint)"]
+    Slog -->|"tint (dev) / JSON (prod)"| Stderr["Container stderr (LOG_LEVEL)"]
     Slog -->|"INF+ JSON (optional)"| FileLog["Rotating File (Lumberjack)"]
     Slog -->|"INF+ LogData (txn.RecordLog)"| NRSDK
 
@@ -167,7 +169,7 @@ sequenceDiagram
     M->>NR: 2. newrelicmw: StartTransaction("POST /api/shorten") -> ctx
     M->>NR: 3. RequestID: generate/validate X-Request-ID, txn.AddAttribute("request_id"), WithRequestID(ctx)
     M->>H: 4. RequestLogger -> BasicAuth (segment: auth.validate_password) -> Handler (segment: handler.shorten_link)
-    H->>D: Verify target URL via newrelic.NewRoundTripper (10s timeout)
+    H->>D: Verify target URL via SSRF-safe HEAD (fallback GET <=64KiB) + NewRoundTripper
     D->>NR: ExternalSegment (injects traceparent + captures upstream status)
     H->>D: shortURLRepo.Create(ctx) via GORM
     D->>NR: DatastoreSegment (Postgres short_urls INSERT + parameterized SQL)
@@ -186,10 +188,11 @@ sequenceDiagram
 ### How Each Pillar Works
 
 #### 1. Structured Logging, Context Propagation & PII Redaction
-- **Multi-sink `slog` pipeline (`internal/platform/observability/logger.go`):**
-  - **Console (`os.Stderr`):** `tint` handler at `DEBUG` level (`DBG`, `INF`, `WRN`, `ERR`), auto-disabling ANSI colors when `stderr` is not a TTY (e.g. Docker logs).
-  - **Rotating file (`LINKO_LOG_FILE`):** Optional `lumberjack` rotator (`1 MB` max size, `28` days max age, `10` compressed backups) writing structured JSON at `INFO` level.
-  - **New Relic Logs:** When `NEW_RELIC_LICENSE_KEY` is set and `NEW_RELIC_APP_LOG_FORWARDING_ENABLED=true`, `newRelicLogHandler` forwards `INFO+` records via `txn.RecordLog` (attaching `trace.id` and the active segment's `span.id`) or `app.RecordLog` outside a request.
+- **Multi-sink, environment-aware `slog` pipeline (`internal/platform/observability/logger.go`):**
+  - **Console (`os.Stderr`):** Controlled by `LOG_LEVEL` (defaults to `info` in `production` and `debug` in non-production). Writes single-line structured JSON (`slog.JSONHandler`) when `ENV=production` for container log collectors, and human-friendly `tint` text otherwise (auto-disabling ANSI colors when `stderr` is not a TTY).
+  - **Rotating file (`LINKO_LOG_FILE`):** Optional `lumberjack` rotator (`1 MB` max size, `28` days max age, `10` compressed backups) writing structured JSON at `max(INFO, LOG_LEVEL)`.
+  - **New Relic Logs:** When `NEW_RELIC_LICENSE_KEY` is set and `NEW_RELIC_APP_LOG_FORWARDING_ENABLED=true`, `newRelicLogHandler` forwards `max(INFO, LOG_LEVEL)` records via `txn.RecordLog` (attaching `trace.id` and the active segment's `span.id`) or `app.RecordLog` outside a request.
+  - **Noise-free probe logging (`RequestLogger`):** Routine `2xx` `/healthz` and `/readyz` polls are suppressed from access logs; dependency readiness failures (e.g. PostgreSQL unreachable) are logged at `WARN` with full error details.
 - **Build & host enrichment:** Every logger instance is pre-enriched with `git_sha`, `build_time` (injected at build time via `-ldflags`), `env`, and `hostname`.
 - **Automatic `request_id` injection (`WrapContextHandler`):** `RequestID` middleware validates or generates `X-Request-ID` (`<= 128` chars, no control characters), echoes it in the response header, attaches it to the New Relic transaction (`txn.AddAttribute("request_id", ...)`), and stores it in `c.Context()`. `WrapContextHandler` automatically injects a root-level `request_id` attribute into every `InfoContext` / `ErrorContext` call across handlers and usecases — even on grouped loggers.
 - **Centralized PII redaction & structured error unpacking (`ReplaceAttr`):**
@@ -199,48 +202,103 @@ sequenceDiagram
 
 #### 2. APM Metrics, Distributed Tracing, Datastore & Error Tracking (New Relic)
 - **Web transactions & runtime metrics (`gofiber/contrib/v3/newrelic`):** Starts a transaction named `{METHOD} {ROUTE}` (never raw paths, avoiding metric cardinality explosions), captures throughput/Apdex/latency percentiles, and collects Go runtime metrics (goroutines, heap/GC, CPU, memory) automatically.
-- **Probe filtering:** `markProbeContext` + `isProbePath` skip both New Relic transactions and New Relic log forwarding for `/healthz` and `/readyz`, keeping Apdex, throughput, and ingest quota clean.
+- **Probe filtering:** `markProbeContext` + `middleware.IsProbePath` skip both New Relic transactions and New Relic log forwarding for `/healthz` and `/readyz`, keeping Apdex, throughput, and ingest quota clean.
 - **In-process segments:** Handlers (`handler.shorten_link`, `handler.redirect`, `handler.list_urls`, `handler.stats`, `handler.login`, `handler.index`, `handler.shutdown`) and bcrypt verification (`auth.validate_password`) record child segments so CPU-heavy work (like bcrypt hashing) is visible in trace waterfalls.
 - **Automatic PostgreSQL datastore segments (`internal/platform/database/newrelic.go`):** A GORM plugin registers `Before`/`After` callbacks across `create`, `query`, `update`, `delete`, `row`, and `raw`, recording `newrelic.DatastoreSegment` with `DatastorePostgres`, table name (`users`, `short_urls`, `redirect_events`), SQL operation (`SELECT`, `INSERT`, etc.), parameterized SQL, DB host, port, and database name.
-- **Outbound HTTP external segments (`HTTPDestinationChecker`):** Uses `http.Client{Timeout: 10s, Transport: newrelic.NewRoundTripper(nil)}` to propagate distributed-tracing headers (`traceparent`, `tracestate`, `newrelic`) and capture upstream HTTP status codes.
+- **Hardened outbound HTTP external segments (`HTTPDestinationChecker`):** Uses `newrelic.NewRoundTripper` over a hardened `http.Transport` (`Proxy: nil`, socket-level `net.Dialer.Control` blocking loopback/private/link-local/CGNAT/reserved IPs to prevent SSRF and DNS rebinding, max `5` redirects, `HEAD` first with `GET` fallback capped at `64 KiB` via `io.LimitReader`, and a `10s` total deadline).
 - **Errors Inbox (`observability.NoticeError`):** On any `5xx` response in `middleware.HTTPError`, the client receives a generic `"Internal Server Error"` body while the full root-cause error class, converted `pkg/errors` `[]uintptr` stack trace, and redacted `errattr` attributes are reported to `txn.NoticeError`.
 
-#### 3. Live Profiling, Health Probes & Graceful Shutdown
+#### 3. Live Profiling, Dependency-Aware Readiness & Graceful Shutdown
 - **On-demand `pprof` (`/debug/pprof/*`):** Protected behind `BasicAuth`, exposing CPU profiles (`/debug/pprof/profile`), heap/allocs (`/debug/pprof/heap`), goroutine dumps, mutex, block, and execution traces.
-- **Health & readiness (`/healthz`, `/readyz`):**
+- **Health & dependency-aware readiness (`/healthz`, `/readyz`):**
   - `GET /healthz` — liveness probe; returns `200` while the process is up.
-  - `GET /readyz` — readiness probe; returns `200` normally and flips atomically to `503` via `systemMod.MarkShuttingDown()` the instant `SIGINT` / `SIGTERM` (or `POST /debug/shutdown` in non-production environments) is received.
-- **Coordinated shutdown budget (`cmd/linko/main.go`):**
+  - `GET /readyz` — readiness probe; flips atomically to `503` on shutdown (`MarkShuttingDown()`) **and** verifies live PostgreSQL connectivity via a `2s`-bounded, singleflight-deduplicated `sqlDB.PingContext` check so bursts of `/readyz` calls never exhaust the DB connection pool.
+- **Coordinated zero-downtime shutdown budget (`cmd/linko/main.go`):**
   1. First `Ctrl+C` / `SIGTERM` unregisters signal interception (so a second `Ctrl+C` force-quits immediately) and marks `/readyz` as `503`.
-  2. One shared `context.WithTimeout(..., cfg.ShutdownTimeout)` drains in-flight Fiber HTTP requests (`srv.Shutdown(shutdownCtx)`).
-  3. Remaining time on that same deadline (`time.Until(deadline)`) is passed to `nrApp.Shutdown(remaining)` to flush buffered traces and logs before Docker's `stop_grace_period` expires.
-  4. Deferred cleanups close the PostgreSQL pool first and the Lumberjack file rotator last.
+  2. One shared `context.WithTimeout(..., cfg.ShutdownTimeout)` governs the entire shutdown sequence.
+  3. Waits `SHUTDOWN_DRAIN_DELAY` (`2s` default) with the HTTP listener still open so load balancers / Kubernetes Endpoints observe `/readyz = 503` before connections stop being accepted.
+  4. Drains in-flight Fiber HTTP requests (`srv.Shutdown(shutdownCtx)`).
+  5. Passes the remaining deadline (`time.Until(deadline)`) to `nrApp.Shutdown(remaining)` to flush buffered traces and logs before Docker's `stop_grace_period` expires.
+  6. Deferred cleanups close the PostgreSQL pool first and the Lumberjack file rotator last.
 
 ---
 
 ## Room for Improvement
 
-1. **Quiet probe access logs in `RequestLogger`:**
-   - Docker hits `GET /healthz` every `10s`. Skipping `/healthz` and `/readyz` in `RequestLogger` (or logging them at `DEBUG` instead of `INFO`) keeps container `stderr` and Lumberjack files focused on real traffic.
+1. **Host & PostgreSQL server-side telemetry + Alerting in New Relic:**
+   - The Go agent covers inside-the-process APM, Go runtime metrics, and client-side `DatastoreSegment` latency, which is why New Relic notes *"1 uninstrumented database"* and has no host disk/OS metrics. Adding `newrelic-infra` + `nri-postgresql` (with `pg_stat_statements` enabled on Postgres) brings host CPU/RAM/disk, DB lock contention, buffer cache hit ratio, and `sql.DB` pool custom metrics (`RecordCustomMetric`) into New Relic, paired with New Relic Alert Conditions on `5xx` rate and p99 latency.
 
-2. **Dependency-aware `/readyz` & pre-drain delay:**
-   - `/readyz` currently reflects shutdown state only. Adding a short-timeout (or cached) `sqlDB.PingContext` check lets orchestrators stop routing traffic to an instance that lost database connectivity.
-   - Under heavy load, adding a brief configurable `SHUTDOWN_DRAIN_DELAY` (e.g. `2s`–`5s` after `/readyz` flips to `503` before `srv.Shutdown` closes listeners) gives Kubernetes Endpoints / load balancers time to observe the `503` before connections are refused.
-
-3. **Environment-driven log level & JSON stdout in production:**
-   - `NewLogger` currently writes colored `tint` text at `DEBUG` to `stderr` in all environments. Adding a `LOG_LEVEL` setting and switching `stderr` to `slog.JSONHandler` at `INFO` when `ENV=production` aligns with standard container log collectors.
-
-4. **Host & PostgreSQL server-side telemetry in New Relic:**
-   - The Go agent covers inside-the-process APM, Go runtime metrics, and client-side `DatastoreSegment` latency, which is why New Relic notes *"1 uninstrumented database"* and has no host disk/OS metrics. Adding `newrelic-infra` + `nri-postgresql` (with `pg_stat_statements` enabled on Postgres) brings host CPU/RAM/disk, DB lock contention, buffer cache hit ratio, and `sql.DB` pool custom metrics (`RecordCustomMetric`) into New Relic, paired with New Relic Alert Conditions on error rate and p99 latency.
-
-5. **Custom business events & metrics in New Relic:**
+2. **Custom business events & metrics in New Relic:**
    - Recording domain events via `app.RecordCustomEvent("LinkRedirect", ...)` or `txn.AddAttribute("short_code", ...)` lets you build NRQL dashboards for business KPIs (top redirected links, total bytes saved over time) alongside technical APM telemetry.
 
-6. **Harden outbound destination checks (`HTTPDestinationChecker`):**
-   - `Verify` currently reads the entire target response body (`io.ReadAll`) and allows arbitrary hosts. Prefer `HEAD` (falling back to `GET` with `io.LimitReader`), cap redirects, and block loopback/link-local/private CIDR ranges (`127.0.0.0/8`, `10.0.0.0/8`, `169.254.169.254`, etc.) to prevent memory exhaustion and SSRF.
-
-7. **Vendor neutrality (New Relic SDK vs. OpenTelemetry):**
+3. **Vendor neutrality (New Relic SDK vs. OpenTelemetry):**
    - Using `newrelic/go-agent/v3` directly gives turnkey Logs in Context, Errors Inbox, and Datastore views with minimal setup, at the cost of importing `newrelic` in platform/delivery layers. If multi-backend portability becomes a goal, migrating instrumentation to **OpenTelemetry (`otel`)** with OTLP export decouples application code from a single vendor.
+
+---
+
+## Observability Ecosystem Mental Model (Learning Reference)
+
+Observability tools often feel overlapping because some tools do **one layer** of the pipeline while SaaS platforms bundle **multiple layers** together. Separating every tool into **4 layers** clarifies their exact boundaries:
+
+```mermaid
+flowchart LR
+    subgraph L1["Layer 1: In-App SDKs (Create Data)"]
+        Slog["slog / zap (Logs)"]
+        Pprof["pprof (CPU & Heap Profiles)"]
+        OTelOrVendor["OpenTelemetry SDK OR Vendor Agent (New Relic / Elastic / Datadog)"]
+    end
+
+    subgraph L2["Layer 2: Collectors & Shippers (Move & Route Data)"]
+        LogShip["Filebeat / Fluent Bit / Vector / Logstash"]
+        OTelCol["OpenTelemetry Collector"]
+    end
+
+    subgraph L3["Layer 3: Storage Backends (Save & Index Data)"]
+        Prom["Prometheus (Metrics TSDB)"]
+        Jaeger["Jaeger / Tempo (Traces DB)"]
+        ES["Elasticsearch / Loki (Logs DB)"]
+    end
+
+    subgraph L4["Layer 4: UI & Alerting (Query & Visualize)"]
+        Grafana["Grafana"]
+        Kibana["Kibana"]
+    end
+
+    L1 --> L2 --> L3 --> L4
+
+    SaaS["All-in-One Platforms: New Relic / Datadog / Elastic Cloud (Bundle Layers 2 + 3 + 4)"]
+    L1 -.->|"Direct HTTPS"| SaaS
+```
+
+### The 4 Layers & Strict Boundaries
+
+| Layer | Responsibility (Boundary) | Examples | Overlap Rule |
+| --- | --- | --- | --- |
+| **1. In-App Instrumentation** *(Inside Go code)* | Measure request timing, errors, profiles, and logs inside your process | `slog`, `pprof`, OpenTelemetry SDK (`otel`), `newrelic/go-agent` | Keep `slog` + `pprof`, and pick **one** tracing/metrics SDK (`otel` **or** a vendor agent — never both for the same spans). |
+| **2. Collectors & Shippers** *(Sidecar or host daemon)* | Tail/receive telemetry, filter/redact/transform, and forward to storage | Filebeat, Fluent Bit, Vector, Logstash (**L** in ELK), Node Exporter, `newrelic-infra`, **OTel Collector** | Filebeat, Fluent Bit, Vector, and Logstash all ship logs — pick **one**. OTel Collector can route Traces + Metrics + Logs over OTLP to any backend. |
+| **3. Storage Engines** *(Databases per signal)* | Store and index high-volume time-series numbers, trace spans, or log documents | **Metrics:** Prometheus; **Traces:** Jaeger, Grafana Tempo; **Logs:** Elasticsearch (**E** in ELK), Grafana Loki | Open-source tools typically use one specialized database per signal (except Elasticsearch, which indexes logs, traces, and metrics as documents). |
+| **4. Visualization & Alerts** *(Dashboards & search UI)* | Query Layer 3 storage, render charts/waterfalls, and trigger alerts | **Grafana**, **Kibana** (**K** in ELK) | Grafana excels at metrics & multi-datasource dashboards; Kibana is purpose-built for Elasticsearch full-text search and Elastic APM. |
+
+### The 3 Standard Stack Bundles Used in Industry
+
+Rather than mixing tools arbitrarily, production teams generally choose **one** of three cohesive stacks:
+
+1. **All-in-One SaaS (Linko's current setup -> New Relic / Datadog):**
+   - **You run:** Layer 1 (`slog` + `newrelic/go-agent` + `pprof`).
+   - **Platform provides:** Layers 2 + 3 + 4 (Metrics DB + Traces DB + Logs DB + Dashboards + Errors Inbox + Alerting in a single UI).
+
+2. **CNCF / LGTM Stack (Prometheus + Grafana + Loki + Tempo/Jaeger):**
+   - **Layer 1:** `slog` (JSON) + OpenTelemetry SDK (`otel`)
+   - **Layer 2:** OpenTelemetry Collector + Fluent Bit/Promtail + Node Exporter
+   - **Layer 3:** Prometheus (metrics) + Loki (logs) + Jaeger or Tempo (traces)
+   - **Layer 4:** **Grafana** as the single UI across all three databases
+
+3. **ELK / Elastic Stack (Elasticsearch + Logstash/Filebeat + Kibana):**
+   - **Layer 1:** `slog` (JSON) + OpenTelemetry SDK (`otel`, if using Kibana APM traces/metrics)
+   - **Layer 2:** Filebeat / Fluent Bit / OpenTelemetry Collector (+ optional Logstash for heavy parsing)
+   - **Layer 3:** **Elasticsearch**
+   - **Layer 4:** **Kibana**
+   - *Practical note for Linko:* Because `NewLogger` already emits structured JSON to `stderr` (`ENV=production`) and `LINKO_LOG_FILE`, shipping **logs only** to ELK requires **zero Go code changes** (just Filebeat/Fluent Bit). You only need **OpenTelemetry (`otel`)** if you also want Kibana APM distributed traces and metrics (or want an OTel Collector to dual-ship to both ELK and New Relic simultaneously).
 
 ---
 

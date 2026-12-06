@@ -47,7 +47,7 @@ func New(cfg ServerConfig) *Server {
 		app.Use(newrelicmw.New(newrelicmw.Config{
 			Application: cfg.NewRelic,
 			Next: func(c fiber.Ctx) bool {
-				return isProbePath(c.Path())
+				return middleware.IsProbePath(c.Path())
 			},
 		}))
 	}
@@ -67,19 +67,10 @@ func New(cfg ServerConfig) *Server {
 
 func markProbeContext() fiber.Handler {
 	return func(c fiber.Ctx) error {
-		if isProbePath(c.Path()) {
+		if middleware.IsProbePath(c.Path()) {
 			c.SetContext(observability.WithSkipNewRelicLog(c.Context()))
 		}
 		return c.Next()
-	}
-}
-
-func isProbePath(path string) bool {
-	switch path {
-	case "/healthz", "/readyz":
-		return true
-	default:
-		return false
 	}
 }
 
@@ -93,7 +84,7 @@ func (s *Server) Start() error {
 		ListenerNetwork:       fiber.NetworkTCP,
 		ListenerAddrFunc: func(addr net.Addr) {
 			if tcpAddr, ok := addr.(*net.TCPAddr); ok {
-				s.logger.Debug(fmt.Sprintf("Linko is running on http://localhost:%d", tcpAddr.Port))
+				s.logger.Info("Linko server listening", slog.Int("port", tcpAddr.Port))
 			}
 		},
 	})

@@ -23,6 +23,61 @@ func (f *fakeNRLogSink) RecordLog(ev newrelic.LogData) {
 	f.logs = append(f.logs, ev)
 }
 
+func TestNewLoggerEnvironmentFormatsAndLevels(t *testing.T) {
+	// 1. Production defaults to JSON on stderr at INFO (suppressing DEBUG).
+	prodBuf := &bytes.Buffer{}
+	prodLogger, closeProd, err := NewLogger(LoggerConfig{
+		Env:      "production",
+		Hostname: "prod-node-1",
+		Stderr:   prodBuf,
+	})
+	if err != nil {
+		t.Fatalf("NewLogger(production) error = %v", err)
+	}
+	defer func() { _ = closeProd() }()
+
+	prodLogger.Debug("debug-should-be-dropped")
+	if prodBuf.Len() != 0 {
+		t.Fatalf("expected DEBUG to be suppressed in production default, got %q", prodBuf.String())
+	}
+
+	reqCtx := WithRequestID(context.Background(), "REQ-PROD-1")
+	prodLogger.InfoContext(reqCtx, "hello prod", slog.String("password", "secret123"))
+
+	var prodEntry map[string]any
+	if err := json.Unmarshal(prodBuf.Bytes(), &prodEntry); err != nil {
+		t.Fatalf("expected JSON stderr in production, got %q: %v", prodBuf.String(), err)
+	}
+	if prodEntry["msg"] != "hello prod" || prodEntry["env"] != "production" || prodEntry["request_id"] != "REQ-PROD-1" {
+		t.Errorf("unexpected production JSON entry: %v", prodEntry)
+	}
+	if prodEntry["password"] != "[REDACTED]" {
+		t.Errorf("password = %v, want [REDACTED]", prodEntry["password"])
+	}
+
+	// 2. Development defaults to text at DEBUG, and honors explicit LOG_LEVEL=warn.
+	devBuf := &bytes.Buffer{}
+	devLogger, closeDev, err := NewLogger(LoggerConfig{
+		Env:      "development",
+		Level:    "warn",
+		Hostname: "dev-box",
+		Stderr:   devBuf,
+	})
+	if err != nil {
+		t.Fatalf("NewLogger(development, warn) error = %v", err)
+	}
+	defer func() { _ = closeDev() }()
+
+	devLogger.Info("info-should-be-dropped")
+	if devBuf.Len() != 0 {
+		t.Fatalf("expected INFO to be suppressed when Level=warn, got %q", devBuf.String())
+	}
+	devLogger.Warn("disk space low")
+	if !strings.Contains(devBuf.String(), "WRN") || !strings.Contains(devBuf.String(), "disk space low") {
+		t.Errorf("expected tint WRN text output in development, got %q", devBuf.String())
+	}
+}
+
 func TestReplaceAttrRedactionAndErrors(t *testing.T) {
 	buf := &bytes.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(buf, &slog.HandlerOptions{

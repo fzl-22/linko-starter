@@ -3,10 +3,12 @@ package observability
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/url"
 	"os"
 	"slices"
+	"strings"
 
 	"github.com/lmittmann/tint"
 	"github.com/mattn/go-isatty"
@@ -26,21 +28,77 @@ type CloseFunc func() error
 type LoggerConfig struct {
 	LogFile               string
 	Env                   string
+	Level                 string
 	Hostname              string
 	NewRelic              *newrelic.Application
 	NewRelicLogForwarding bool
+	Stderr                io.Writer // optional; defaults to os.Stderr
+}
+
+// ParseLogLevel resolves the configured log level string, defaulting to INFO in
+// production and DEBUG in non-production environments when level is empty.
+func ParseLogLevel(level, env string) (slog.Level, error) {
+	normalized := strings.ToLower(strings.TrimSpace(level))
+	if normalized == "" {
+		if strings.EqualFold(strings.TrimSpace(env), "production") {
+			return slog.LevelInfo, nil
+		}
+		return slog.LevelDebug, nil
+	}
+
+	switch normalized {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn", "warning":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("unsupported log level %q", level)
+	}
 }
 
 // NewLogger builds a slog logger from cfg.
+// In production (Env == "production"), console output writes single-line JSON
+// to stderr for container log collectors; otherwise it writes human-readable
+// tint text.
 func NewLogger(cfg LoggerConfig) (*slog.Logger, CloseFunc, error) {
-	debugHandler := tint.NewTextHandler(os.Stderr, &tint.Options{
-		Level:       slog.LevelDebug,
-		ReplaceAttr: ReplaceAttr,
-		NoColor:     !(isatty.IsTerminal(os.Stderr.Fd()) || isatty.IsCygwinTerminal(os.Stderr.Fd())),
-	})
+	consoleLevel, err := ParseLogLevel(cfg.Level, cfg.Env)
+	if err != nil {
+		return nil, nil, err
+	}
 
-	handlers := []slog.Handler{debugHandler}
+	stderrWriter := cfg.Stderr
+	if stderrWriter == nil {
+		stderrWriter = os.Stderr
+	}
+
+	var consoleHandler slog.Handler
+	if strings.EqualFold(strings.TrimSpace(cfg.Env), "production") {
+		consoleHandler = slog.NewJSONHandler(stderrWriter, &slog.HandlerOptions{
+			Level:       consoleLevel,
+			ReplaceAttr: ReplaceAttr,
+		})
+	} else {
+		noColor := true
+		if f, ok := stderrWriter.(*os.File); ok {
+			noColor = !(isatty.IsTerminal(f.Fd()) || isatty.IsCygwinTerminal(f.Fd()))
+		}
+		consoleHandler = tint.NewTextHandler(stderrWriter, &tint.Options{
+			Level:       consoleLevel,
+			ReplaceAttr: ReplaceAttr,
+			NoColor:     noColor,
+		})
+	}
+
+	handlers := []slog.Handler{consoleHandler}
 	closeFn := func() error { return nil }
+
+	// File and New Relic sinks never drop below INFO (so DEBUG logs stay on local
+	// stderr), while honoring stricter operator thresholds like WARN or ERROR.
+	sinkLevel := max(slog.LevelInfo, consoleLevel)
 
 	if len(cfg.LogFile) > 0 {
 		rotator := &lumberjack.Logger{
@@ -53,15 +111,15 @@ func NewLogger(cfg LoggerConfig) (*slog.Logger, CloseFunc, error) {
 		}
 		closeFn = rotator.Close
 
-		infoHandler := slog.NewJSONHandler(rotator, &slog.HandlerOptions{
-			Level:       slog.LevelInfo,
+		fileHandler := slog.NewJSONHandler(rotator, &slog.HandlerOptions{
+			Level:       sinkLevel,
 			ReplaceAttr: ReplaceAttr,
 		})
-		handlers = append(handlers, infoHandler)
+		handlers = append(handlers, fileHandler)
 	}
 
 	if cfg.NewRelic != nil && cfg.NewRelicLogForwarding {
-		handlers = append(handlers, newNewRelicLogHandler(cfg.NewRelic, slog.LevelInfo))
+		handlers = append(handlers, newNewRelicLogHandler(cfg.NewRelic, sinkLevel))
 	}
 
 	var rootHandler slog.Handler

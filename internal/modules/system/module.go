@@ -9,15 +9,28 @@ import (
 	systemhttp "boot.dev/linko/internal/modules/system/delivery/http"
 )
 
+type ReadinessCheck = systemhttp.ReadinessCheck
+
 type Module struct {
 	handler *systemhttp.Handler
 }
 
-func NewModule(env string, cancel context.CancelFunc, authMiddleware fiber.Handler) *Module {
+func NewModule(
+	env string,
+	cancel context.CancelFunc,
+	authMiddleware fiber.Handler,
+	readinessCheck ...ReadinessCheck,
+) *Module {
 	ready := &atomic.Bool{}
 	ready.Store(true)
+
+	var check ReadinessCheck
+	if len(readinessCheck) > 0 {
+		check = readinessCheck[0]
+	}
+
 	return &Module{
-		handler: systemhttp.NewHandler(env, cancel, authMiddleware, ready),
+		handler: systemhttp.NewHandler(env, cancel, authMiddleware, ready, check),
 	}
 }
 

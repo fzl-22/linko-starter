@@ -74,7 +74,7 @@ func (u *urlUsecase) Shorten(ctx context.Context, userID uuid.UUID, longURL stri
 	if err != nil {
 		return "", &BadRequestError{Err: fmt.Errorf("invalid URL: %w", err)}
 	}
-	if parsed.Scheme == "" || parsed.Host == "" {
+	if (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) || parsed.Hostname() == "" {
 		return "", &BadRequestError{Err: domain.ErrInvalidURL}
 	}
 
