@@ -15,6 +15,7 @@ import (
 	pkgerr "github.com/pkg/errors"
 
 	"boot.dev/linko/internal/pkg/errattr"
+	"boot.dev/linko/internal/platform/observability"
 )
 
 func TestRedactIP(t *testing.T) {
@@ -37,7 +38,7 @@ func TestRedactIP(t *testing.T) {
 
 func TestRequestLoggerAndHTTPError(t *testing.T) {
 	logBuf := &bytes.Buffer{}
-	logger := slog.New(slog.NewJSONHandler(logBuf, nil))
+	logger := slog.New(observability.WrapContextHandler(slog.NewJSONHandler(logBuf, nil)))
 
 	nrApp, err := newrelic.NewApplication(
 		newrelic.ConfigAppName("linko-test"),
@@ -122,33 +123,5 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 	body400, _ := io.ReadAll(resp400.Body)
 	if strings.TrimSpace(string(body400)) != "missing url parameter" {
 		t.Errorf("400 body = %q, want %q", string(body400), "missing url parameter")
-	}
-}
-
-func TestToNewRelicError(t *testing.T) {
-	baseErr := errors.New("bcrypt hash invalid")
-	wrapped := errattr.WithAttrs(
-		pkgerr.WithStack(baseErr),
-		slog.String("short_code", "XYZ789"),
-		slog.String("user", "frodo"),
-		slog.String("password", "s3cret"),
-	)
-
-	nrErr := toNewRelicError(wrapped)
-	if nrErr.Error() != "bcrypt hash invalid" {
-		t.Errorf("Message = %q, want %q", nrErr.Error(), "bcrypt hash invalid")
-	}
-	if len(nrErr.StackTrace()) == 0 {
-		t.Error("expected non-empty StackTrace converted from pkg/errors")
-	}
-	attrs := nrErr.ErrorAttributes()
-	if got := attrs["short_code"]; got != "XYZ789" {
-		t.Errorf("short_code attr = %v, want XYZ789", got)
-	}
-	if got := attrs["user"]; got != "[REDACTED]" {
-		t.Errorf("user attr = %v, want [REDACTED]", got)
-	}
-	if got := attrs["password"]; got != "[REDACTED]" {
-		t.Errorf("password attr = %v, want [REDACTED]", got)
 	}
 }

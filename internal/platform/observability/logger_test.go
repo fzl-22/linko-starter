@@ -75,7 +75,7 @@ func TestReplaceAttrRedactionAndErrors(t *testing.T) {
 
 func TestNewRelicLogHandlerForwardingAndRedaction(t *testing.T) {
 	sink := &fakeNRLogSink{}
-	handler := newNewRelicLogHandler(sink, slog.LevelInfo)
+	handler := WrapContextHandler(newNewRelicLogHandler(sink, slog.LevelInfo))
 	logger := slog.New(handler).With(slog.String("env", "test"))
 
 	// Debug logs below threshold must not be forwarded.
@@ -91,15 +91,17 @@ func TestNewRelicLogHandlerForwardingAndRedaction(t *testing.T) {
 		t.Fatalf("expected 0 logs when WithSkipNewRelicLog is set, got %d", len(sink.logs))
 	}
 
-	// App-level Info log is forwarded to sink with ReplaceAttr redaction applied.
+	// Context-carried request_id is injected automatically into usecase logs
+	// alongside ReplaceAttr redaction.
+	reqCtx := WithRequestID(context.Background(), "REQ-CTX-999")
 	wrappedErr := errattr.WithAttrs(
 		pkgerr.WithStack(errors.New("query failed")),
 		slog.String("short_code", "ABC123"),
 		slog.String("user", "frodo"),
 	)
 	logger.ErrorContext(
-		context.Background(),
-		"Served request",
+		reqCtx,
+		"Successfully generated short code",
 		slog.String("user", "frodo"),
 		slog.String("password", "ofTheNineFingers"),
 		slog.String("long_url", "https://bugsBunny:secretPass@www.boot.dev/blog"),
@@ -112,8 +114,11 @@ func TestNewRelicLogHandlerForwardingAndRedaction(t *testing.T) {
 	}
 
 	ev := sink.logs[0]
-	if ev.Severity != "ERROR" || ev.Message != "Served request" {
+	if ev.Severity != "ERROR" || ev.Message != "Successfully generated short code" {
 		t.Errorf("unexpected LogData header: severity=%q message=%q", ev.Severity, ev.Message)
+	}
+	if ev.Attributes["request_id"] != "REQ-CTX-999" {
+		t.Errorf("request_id = %v, want REQ-CTX-999", ev.Attributes["request_id"])
 	}
 	if ev.Attributes["env"] != "test" {
 		t.Errorf("env = %v, want test", ev.Attributes["env"])
@@ -137,6 +142,28 @@ func TestNewRelicLogHandlerForwardingAndRedaction(t *testing.T) {
 		t.Error("expected non-empty error.stack_trace")
 	}
 
+	// WithGroup must keep request_id at the root level rather than nesting it.
+	jsonBuf := &bytes.Buffer{}
+	groupedLogger := slog.New(WrapContextHandler(slog.NewJSONHandler(jsonBuf, nil))).
+		With(slog.String("env", "test")).
+		WithGroup("db")
+	groupedLogger.InfoContext(reqCtx, "query", slog.String("table", "users"))
+
+	var groupedEntry map[string]any
+	if err := json.Unmarshal(jsonBuf.Bytes(), &groupedEntry); err != nil {
+		t.Fatalf("unmarshal grouped json: %v", err)
+	}
+	if groupedEntry["request_id"] != "REQ-CTX-999" {
+		t.Errorf("root request_id = %v, want REQ-CTX-999 (full=%s)", groupedEntry["request_id"], jsonBuf.String())
+	}
+	dbGroup, _ := groupedEntry["db"].(map[string]any)
+	if dbGroup["table"] != "users" {
+		t.Errorf("db.table = %v, want users", dbGroup["table"])
+	}
+	if _, nested := dbGroup["request_id"]; nested {
+		t.Errorf("request_id must not be nested inside group, got %s", jsonBuf.String())
+	}
+
 	// Transaction-scoped log routes through txn.RecordLog instead of app sink.
 	nrApp, err := newrelic.NewApplication(
 		newrelic.ConfigAppName("linko-test"),
@@ -148,10 +175,42 @@ func TestNewRelicLogHandlerForwardingAndRedaction(t *testing.T) {
 	}
 	txn := nrApp.StartTransaction("GET /api/urls")
 	defer txn.End()
-	txnCtx := newrelic.NewContext(context.Background(), txn)
+	txnCtx := newrelic.NewContext(reqCtx, txn)
 
 	logger.InfoContext(txnCtx, "Served request", slog.String("path", "/api/urls"))
 	if len(sink.logs) != 1 {
 		t.Errorf("expected transaction log to go to txn.RecordLog rather than app sink, sink len = %d", len(sink.logs))
+	}
+}
+
+func TestToNewRelicErrorRedaction(t *testing.T) {
+	baseErr := errors.New("bcrypt hash invalid")
+	wrapped := errattr.WithAttrs(
+		pkgerr.WithStack(baseErr),
+		slog.String("short_code", "XYZ789"),
+		slog.String("user", "frodo"),
+		slog.String("password", "s3cret"),
+		slog.String("target", "https://admin:topSecret@example.com/hook"),
+	)
+
+	nrErr := toNewRelicError(wrapped)
+	if nrErr.Error() != "bcrypt hash invalid" {
+		t.Errorf("Message = %q, want %q", nrErr.Error(), "bcrypt hash invalid")
+	}
+	if len(nrErr.StackTrace()) == 0 {
+		t.Error("expected non-empty StackTrace converted from pkg/errors")
+	}
+	attrs := nrErr.ErrorAttributes()
+	if got := attrs["short_code"]; got != "XYZ789" {
+		t.Errorf("short_code attr = %v, want XYZ789", got)
+	}
+	if got := attrs["user"]; got != "[REDACTED]" {
+		t.Errorf("user attr = %v, want [REDACTED]", got)
+	}
+	if got := attrs["password"]; got != "[REDACTED]" {
+		t.Errorf("password attr = %v, want [REDACTED]", got)
+	}
+	if target, _ := attrs["target"].(string); !strings.Contains(target, "REDACTED") || strings.Contains(target, "topSecret") {
+		t.Errorf("target URL credentials not redacted: %q", target)
 	}
 }

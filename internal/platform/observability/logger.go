@@ -71,7 +71,7 @@ func NewLogger(cfg LoggerConfig) (*slog.Logger, CloseFunc, error) {
 		rootHandler = slog.NewMultiHandler(handlers...)
 	}
 
-	enriched := slog.New(rootHandler).With(
+	enriched := slog.New(WrapContextHandler(rootHandler)).With(
 		slog.String("git_sha", build.GitSHA),
 		slog.String("build_time", build.BuildTime),
 		slog.String("env", cfg.Env),

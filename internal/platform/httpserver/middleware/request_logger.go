@@ -19,19 +19,8 @@ func RequestLogger(logger *slog.Logger) fiber.Handler {
 
 		err := c.Next()
 
-		var slogUsername slog.Attr
-		if logCtx.Username != "" {
-			slogUsername = slog.String("user", logCtx.Username)
-		}
-
-		var slogError slog.Attr
-		if logCtx.Error != nil {
-			slogError = slog.Any("error", logCtx.Error)
-		}
-
-		logger.InfoContext(
-			c.Context(),
-			"Served request",
+		attrs := make([]slog.Attr, 0, 9)
+		attrs = append(attrs,
 			slog.String("method", strings.Clone(c.Method())),
 			slog.String("path", strings.Clone(c.Path())),
 			slog.String("client_ip", RedactIP(strings.Clone(c.IP()))),
@@ -39,10 +28,15 @@ func RequestLogger(logger *slog.Logger) fiber.Handler {
 			slog.Int("request_body_bytes", requestBodyBytes),
 			slog.Int("response_status", c.Response().StatusCode()),
 			slog.Int("response_body_bytes", len(c.Response().Body())),
-			slogUsername,
-			slogError,
-			slog.String("request_id", strings.Clone(c.GetRespHeader(RequestIDHeader))),
 		)
+		if logCtx.Username != "" {
+			attrs = append(attrs, slog.String("user", logCtx.Username))
+		}
+		if logCtx.Error != nil {
+			attrs = append(attrs, slog.Any("error", logCtx.Error))
+		}
+
+		logger.LogAttrs(c.Context(), slog.LevelInfo, "Served request", attrs...)
 
 		return err
 	}

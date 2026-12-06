@@ -12,23 +12,6 @@ import (
 	"github.com/newrelic/go-agent/v3/newrelic"
 )
 
-type skipNRLogContextKey struct{}
-
-// WithSkipNewRelicLog returns a derived context that instructs the New Relic
-// slog handler to skip forwarding logs emitted with this context (used for
-// high-frequency probe endpoints like /healthz, /readyz, and /metrics).
-func WithSkipNewRelicLog(ctx context.Context) context.Context {
-	return context.WithValue(ctx, skipNRLogContextKey{}, true)
-}
-
-func shouldSkipNewRelicLog(ctx context.Context) bool {
-	if ctx == nil {
-		return false
-	}
-	skip, _ := ctx.Value(skipNRLogContextKey{}).(bool)
-	return skip
-}
-
 // nrLogSink abstracts *newrelic.Application.RecordLog for unit testing.
 type nrLogSink interface {
 	RecordLog(logEvent newrelic.LogData)

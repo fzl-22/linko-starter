@@ -7,6 +7,8 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/newrelic/go-agent/v3/newrelic"
+
+	"boot.dev/linko/internal/platform/observability"
 )
 
 const (
@@ -16,14 +18,16 @@ const (
 
 func RequestID() fiber.Handler {
 	return func(c fiber.Ctx) error {
-		// Clone off fasthttp's pooled buffer because both Fiber response headers
-		// and New Relic transaction attributes outlive the handler call.
+		// Clone off fasthttp's pooled buffer because Fiber response headers,
+		// request context values, and New Relic transaction attributes outlive
+		// the handler call.
 		requestID := strings.Clone(strings.TrimSpace(c.Get(RequestIDHeader)))
 		if !isValidRequestID(requestID) {
 			requestID = rand.Text()
 		}
 
 		c.Set(RequestIDHeader, requestID)
+		c.SetContext(observability.WithRequestID(c.Context(), requestID))
 		if txn := newrelic.FromContext(c.Context()); txn != nil {
 			txn.AddAttribute("request_id", requestID)
 		}
