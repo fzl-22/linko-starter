@@ -8,7 +8,6 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
 	"github.com/newrelic/go-agent/v3/newrelic"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 
 	"boot.dev/linko/web"
 )
@@ -30,7 +29,6 @@ func NewHandler(env string, cancel context.CancelFunc, authMiddleware fiber.Hand
 }
 
 func (h *Handler) RegisterRoutes(app *fiber.App) {
-	app.Get("/metrics", adaptor.HTTPHandler(promhttp.Handler()))
 	app.Get("/healthz", h.Healthz)
 	app.Get("/readyz", h.Readyz)
 	app.Get("/", h.Index)

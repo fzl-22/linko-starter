@@ -32,7 +32,7 @@ func RequestIDFromContext(ctx context.Context) string {
 
 // WithSkipNewRelicLog returns a derived context that instructs the New Relic
 // slog handler to skip forwarding logs emitted with this context (used for
-// high-frequency probe endpoints like /healthz, /readyz, and /metrics).
+// high-frequency probe endpoints like /healthz and /readyz).
 func WithSkipNewRelicLog(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()

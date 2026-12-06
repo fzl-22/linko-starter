@@ -38,17 +38,16 @@ func New(cfg ServerConfig) *Server {
 		ReadTimeout: 60 * time.Second,
 	})
 
-	app.Use(middleware.Metrics(nil))
 	app.Use(markProbeContext())
 	// Registered before RequestID and RequestLogger so the active New Relic
 	// transaction is in c.Context() when RequestID attaches request_id and when
-	// RequestLogger emits its access log (Logs in Context). Probe and scrape
-	// endpoints are skipped so they don't skew APM metrics or burn quota.
+	// RequestLogger emits its access log (Logs in Context). Health/readiness
+	// probes are skipped so they don't skew APM metrics or burn ingest quota.
 	if cfg.NewRelic != nil {
 		app.Use(newrelicmw.New(newrelicmw.Config{
 			Application: cfg.NewRelic,
 			Next: func(c fiber.Ctx) bool {
-				return isTelemetrySkippedPath(c.Path())
+				return isProbePath(c.Path())
 			},
 		}))
 	}
@@ -68,16 +67,16 @@ func New(cfg ServerConfig) *Server {
 
 func markProbeContext() fiber.Handler {
 	return func(c fiber.Ctx) error {
-		if isTelemetrySkippedPath(c.Path()) {
+		if isProbePath(c.Path()) {
 			c.SetContext(observability.WithSkipNewRelicLog(c.Context()))
 		}
 		return c.Next()
 	}
 }
 
-func isTelemetrySkippedPath(path string) bool {
+func isProbePath(path string) bool {
 	switch path {
-	case "/healthz", "/readyz", "/metrics":
+	case "/healthz", "/readyz":
 		return true
 	default:
 		return false

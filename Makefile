@@ -29,7 +29,7 @@ test:
 	go test -race ./...
 
 docker-up:
-	GIT_SHA=$(GIT_SHA) BUILD_TIME=$(BUILD_TIME) docker compose up -d --build
+	GIT_SHA=$(GIT_SHA) BUILD_TIME=$(BUILD_TIME) docker compose up -d --build --remove-orphans
 
 docker-build:
 	GIT_SHA=$(GIT_SHA) BUILD_TIME=$(BUILD_TIME) docker compose build linko

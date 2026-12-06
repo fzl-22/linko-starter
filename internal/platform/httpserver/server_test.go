@@ -75,7 +75,7 @@ func (m *txProbeModule) RegisterRoutes(app *fiber.App) {
 	app.Use(func(c fiber.Ctx) error {
 		hasTxn := newrelic.FromContext(c.Context()) != nil
 		switch c.Path() {
-		case "/healthz", "/readyz", "/metrics":
+		case "/healthz", "/readyz":
 			if hasTxn {
 				m.sawTxnOnHealthz.Store(true)
 			}
@@ -131,13 +131,7 @@ func TestServerModulesIntegration(t *testing.T) {
 		t.Error("expected New Relic transaction on GET /")
 	}
 
-	// 2. GET /metrics
-	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/metrics", nil))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /metrics status=%v err=%v", resp.StatusCode, err)
-	}
-
-	// 2a. GET /healthz and /readyz
+	// 2. GET /healthz and /readyz
 	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz status=%v err=%v", resp.StatusCode, err)
@@ -147,7 +141,7 @@ func TestServerModulesIntegration(t *testing.T) {
 		t.Fatalf("GET /readyz status=%v err=%v", resp.StatusCode, err)
 	}
 	if probeMod.sawTxnOnHealthz.Load() {
-		t.Error("expected /healthz, /readyz, and /metrics to skip New Relic transactions")
+		t.Error("expected /healthz and /readyz to skip New Relic transactions")
 	}
 
 	// 3. POST /api/login unauthorized vs authorized
