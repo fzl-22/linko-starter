@@ -242,32 +242,48 @@ Observability tools often feel overlapping because some tools do **one layer** o
 
 ```mermaid
 flowchart LR
-    subgraph L1["Layer 1: In-App SDKs (Create Data)"]
-        Slog["slog / zap (Logs)"]
-        Pprof["pprof (CPU & Heap Profiles)"]
-        OTelOrVendor["OpenTelemetry SDK OR Vendor Agent (New Relic / Elastic / Datadog)"]
+    subgraph L1["Layer 1: In-App SDKs"]
+        Slog["slog / zap (JSON Logs)"]
+        OTelSDK["OpenTelemetry SDK"]
+        NRAgent["Vendor Agent (e.g. newrelic/go-agent)"]
+        Pprof["pprof (CPU & Heap)"]
     end
 
-    subgraph L2["Layer 2: Collectors & Shippers (Move & Route Data)"]
+    subgraph L2["Layer 2: Collectors & Shippers"]
         LogShip["Filebeat / Fluent Bit / Vector / Logstash"]
-        OTelCol["OpenTelemetry Collector"]
+        OTelCol["OpenTelemetry Collector / ADOT"]
     end
 
-    subgraph L3["Layer 3: Storage Backends (Save & Index Data)"]
+    subgraph L3["Layer 3: Storage Backends"]
         Prom["Prometheus (Metrics TSDB)"]
         Jaeger["Jaeger / Tempo (Traces DB)"]
-        ES["Elasticsearch / Loki (Logs DB)"]
+        Loki["Grafana Loki (Logs DB)"]
+        ES["Elasticsearch (Logs + APM)"]
     end
 
-    subgraph L4["Layer 4: UI & Alerting (Query & Visualize)"]
+    subgraph L4["Layer 4: UI & Alerting"]
         Grafana["Grafana"]
         Kibana["Kibana"]
+        SaaS["All-in-One SaaS: New Relic / Datadog / CloudWatch (Bundles Layers 2-4)"]
     end
 
-    L1 --> L2 --> L3 --> L4
+    Slog -->|"stdout / file"| LogShip
+    OTelSDK -->|"OTLP"| OTelCol
+    NRAgent -.->|"Direct HTTPS"| SaaS
+    OTelSDK -.->|"Direct OTLP"| SaaS
 
-    SaaS["All-in-One Platforms: New Relic / Datadog / Elastic Cloud (Bundle Layers 2 + 3 + 4)"]
-    L1 -.->|"Direct HTTPS"| SaaS
+    LogShip --> Loki
+    LogShip --> ES
+    OTelCol --> Prom
+    OTelCol --> Jaeger
+    OTelCol --> ES
+    OTelCol --> SaaS
+
+    Prom --> Grafana
+    Jaeger --> Grafana
+    Loki --> Grafana
+    ES --> Kibana
+    Pprof -->|"On-demand"| GoTool["go tool pprof"]
 ```
 
 ### The 4 Layers & Strict Boundaries
@@ -298,13 +314,13 @@ Rather than mixing tools arbitrarily, production teams generally choose **one** 
    - **Layer 2:** Filebeat / Fluent Bit / OpenTelemetry Collector (+ optional Logstash for heavy parsing)
    - **Layer 3:** **Elasticsearch**
    - **Layer 4:** **Kibana**
-   - *Practical note for Linko:* Because `NewLogger` already emits structured JSON to `stderr` (`ENV=production`) and `LINKO_LOG_FILE`, shipping **logs only** to ELK requires **zero Go code changes** (just Filebeat/Fluent Bit). You only need **OpenTelemetry (`otel`)** if you also want Kibana APM distributed traces and metrics (or want an OTel Collector to dual-ship to both ELK and New Relic simultaneously).
+   - *Practical note for Linko:* Because `NewLogger` already emits structured JSON to `stderr` (`ENV=production`) and `LINKO_LOG_FILE`, shipping **logs only** to ELK or AWS CloudWatch Logs requires **zero Go code changes** (just Filebeat/Fluent Bit/CloudWatch log driver). You only need **OpenTelemetry (`otel`)** if you also want Kibana APM or AWS X-Ray distributed traces and metrics.
 
 ---
 
 ## Legacy Observability Architecture (Pre-New Relic)
 
-Before consolidating onto New Relic, Linko ran a **fully self-hosted, multi-container observability stack** built incrementally across the Boot.dev course chapters (preserved in git history at commit `414fe46`).
+Before consolidating onto New Relic, Linko ran a **fully self-hosted, multi-container observability stack** built incrementally across the Boot.dev course chapters (preserved in git history at tag `legacy-self-hosted` / commit `414fe46`).
 
 ```mermaid
 flowchart LR
