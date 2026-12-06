@@ -4,7 +4,7 @@
 FROM golang:1.27-alpine AS builder
 
 ARG GIT_SHA=unknown
-ARG BUILD_TIME=unknown
+ARG BUILD_TIME=
 
 WORKDIR /src
 
@@ -14,9 +14,10 @@ RUN go mod download
 
 COPY . .
 
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN BUILD_TIME_VAL="${BUILD_TIME:-$(date -u '+%Y-%m-%dT%H:%M:%SZ')}" && \
+    CGO_ENABLED=0 GOOS=linux go build \
     -trimpath \
-    -ldflags "-X boot.dev/linko/internal/build.GitSHA=${GIT_SHA} -X boot.dev/linko/internal/build.BuildTime=${BUILD_TIME}" \
+    -ldflags "-X boot.dev/linko/internal/build.GitSHA=${GIT_SHA} -X boot.dev/linko/internal/build.BuildTime=${BUILD_TIME_VAL}" \
     -o /out/linko ./cmd/linko
 
 # ---- Runtime stage ----

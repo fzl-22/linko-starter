@@ -8,13 +8,15 @@ MIGRATIONS_DIR ?= migrations
 GOOSE ?= goose
 BIN_DIR ?= bin
 BINARY ?= $(BIN_DIR)/linko
+GIT_SHA ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
+BUILD_TIME ?= $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 
-.PHONY: build clean run test migrate-up migrate-down migrate-status migrate-create docker-up docker-reset-db
+.PHONY: build clean run test migrate-up migrate-down migrate-status migrate-create docker-up docker-build docker-reset-db
 
 build:
 	@mkdir -p $(BIN_DIR)
 	go build \
-		-ldflags "-X boot.dev/linko/internal/build.GitSHA=$$(git rev-parse HEAD) -X boot.dev/linko/internal/build.BuildTime=$$(date -u '+%Y-%m-%dT%H:%M:%SZ')" \
+		-ldflags "-X boot.dev/linko/internal/build.GitSHA=$(GIT_SHA) -X boot.dev/linko/internal/build.BuildTime=$(BUILD_TIME)" \
 		-o $(BINARY) ./cmd/linko
 
 clean:
@@ -27,7 +29,10 @@ test:
 	go test -race ./...
 
 docker-up:
-	docker compose up -d
+	GIT_SHA=$(GIT_SHA) BUILD_TIME=$(BUILD_TIME) docker compose up -d --build
+
+docker-build:
+	GIT_SHA=$(GIT_SHA) BUILD_TIME=$(BUILD_TIME) docker compose build linko
 
 docker-reset-db:
 	docker compose rm -sfv postgres
