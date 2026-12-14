@@ -6,7 +6,8 @@ import (
 	"unicode"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/newrelic/go-agent/v3/newrelic"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"boot.dev/linko/internal/platform/observability"
 )
@@ -19,7 +20,7 @@ const (
 func RequestID() fiber.Handler {
 	return func(c fiber.Ctx) error {
 		// Clone off fasthttp's pooled buffer because Fiber response headers,
-		// request context values, and New Relic transaction attributes outlive
+		// request context values, and OpenTelemetry span attributes outlive
 		// the handler call.
 		requestID := strings.Clone(strings.TrimSpace(c.Get(RequestIDHeader)))
 		if !isValidRequestID(requestID) {
@@ -28,8 +29,8 @@ func RequestID() fiber.Handler {
 
 		c.Set(RequestIDHeader, requestID)
 		c.SetContext(observability.WithRequestID(c.Context(), requestID))
-		if txn := newrelic.FromContext(c.Context()); txn != nil {
-			txn.AddAttribute("request_id", requestID)
+		if span := trace.SpanFromContext(c.Context()); span.IsRecording() {
+			span.SetAttributes(attribute.String("request_id", requestID))
 		}
 
 		return c.Next()

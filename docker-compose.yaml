@@ -34,7 +34,7 @@ services:
       postgres:
         condition: service_healthy
     # Docker sends SIGKILL after the grace period; keep it above SHUTDOWN_TIMEOUT
-    # (default 10s) so Linko's graceful shutdown + New Relic flush can finish.
+    # (default 10s) so Linko's graceful shutdown + OpenTelemetry flush can finish.
     stop_grace_period: 15s
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8899/healthz"]

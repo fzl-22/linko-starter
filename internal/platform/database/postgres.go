@@ -32,8 +32,8 @@ func NewPostgresDB(ctx context.Context, cfg Config) (*gorm.DB, func() error, err
 		return nil, nil, fmt.Errorf("open postgres connection: %w", err)
 	}
 
-	if err := db.Use(newNewRelicPlugin(dsn)); err != nil {
-		return nil, nil, fmt.Errorf("register new relic gorm plugin: %w", err)
+	if err := db.Use(newOTelPlugin(dsn)); err != nil {
+		return nil, nil, fmt.Errorf("register opentelemetry gorm plugin: %w", err)
 	}
 
 	sqlDB, err := db.DB()

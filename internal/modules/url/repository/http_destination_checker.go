@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/newrelic/go-agent/v3/newrelic"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 
 	"boot.dev/linko/internal/modules/url/domain"
 )
@@ -74,11 +74,12 @@ func newHTTPDestinationChecker(allowPrivateHosts bool) *HTTPDestinationChecker {
 	baseTransport.DialContext = dialer.DialContext
 
 	return &HTTPDestinationChecker{
-		// newrelic.NewRoundTripper wraps the hardened transport so every outbound
-		// check still records an ExternalSegment with distributed-tracing headers.
+		// otelhttp.NewTransport wraps the SSRF-hardened transport so every outbound
+		// check emits OpenTelemetry client spans + http.client.request.duration metrics
+		// and injects W3C traceparent headers.
 		client: &http.Client{
 			Timeout:   defaultDestinationTimeout,
-			Transport: newrelic.NewRoundTripper(baseTransport),
+			Transport: otelhttp.NewTransport(baseTransport),
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) > maxDestinationRedirects {
 					return fmt.Errorf("stopped after %d redirects", maxDestinationRedirects)

@@ -9,18 +9,38 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/newrelic/go-agent/v3/newrelic"
 	pkgerr "github.com/pkg/errors"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	otellog "go.opentelemetry.io/otel/log"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"boot.dev/linko/internal/pkg/errattr"
 )
 
-type fakeNRLogSink struct {
-	logs []newrelic.LogData
+type capturedOTelLog struct {
+	ctx  context.Context
+	rec  otellog.Record
+	attr map[string]string
 }
 
-func (f *fakeNRLogSink) RecordLog(ev newrelic.LogData) {
-	f.logs = append(f.logs, ev)
+type fakeOTelLogSink struct {
+	logs []capturedOTelLog
+}
+
+func (f *fakeOTelLogSink) Emit(ctx context.Context, rec otellog.Record) {
+	attrs := make(map[string]string, rec.AttributesLen())
+	rec.WalkAttributes(func(kv attribute.KeyValue) bool {
+		attrs[string(kv.Key)] = kv.Value.Emit()
+		return true
+	})
+	f.logs = append(f.logs, capturedOTelLog{
+		ctx:  ctx,
+		rec:  rec.Clone(),
+		attr: attrs,
+	})
 }
 
 func TestNewLoggerEnvironmentFormatsAndLevels(t *testing.T) {
@@ -128,9 +148,9 @@ func TestReplaceAttrRedactionAndErrors(t *testing.T) {
 	}
 }
 
-func TestNewRelicLogHandlerForwardingAndRedaction(t *testing.T) {
-	sink := &fakeNRLogSink{}
-	handler := WrapContextHandler(newNewRelicLogHandler(sink, slog.LevelInfo))
+func TestOTelLogHandlerForwardingTraceCorrelationAndRedaction(t *testing.T) {
+	sink := &fakeOTelLogSink{}
+	handler := WrapContextHandler(newOTelLogHandler(sink, slog.LevelInfo))
 	logger := slog.New(handler).With(slog.String("env", "test"))
 
 	// Debug logs below threshold must not be forwarded.
@@ -139,23 +159,35 @@ func TestNewRelicLogHandlerForwardingAndRedaction(t *testing.T) {
 		t.Fatalf("expected 0 logs for Debug, got %d", len(sink.logs))
 	}
 
-	// Probe context with WithSkipNewRelicLog must not be forwarded.
-	skipCtx := WithSkipNewRelicLog(context.Background())
+	// Probe context with WithSkipOTelLog must not be forwarded.
+	skipCtx := WithSkipOTelLog(context.Background())
 	logger.InfoContext(skipCtx, "Served request", slog.String("path", "/healthz"))
 	if len(sink.logs) != 0 {
-		t.Fatalf("expected 0 logs when WithSkipNewRelicLog is set, got %d", len(sink.logs))
+		t.Fatalf("expected 0 logs when WithSkipOTelLog is set, got %d", len(sink.logs))
 	}
 
-	// Context-carried request_id is injected automatically into usecase logs
-	// alongside ReplaceAttr redaction.
+	// Start an active recording span to verify trace_id + span_id correlation.
+	spanRecorder := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder))
+	prevTP := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	defer func() {
+		otel.SetTracerProvider(prevTP)
+		_ = tp.Shutdown(context.Background())
+	}()
+
 	reqCtx := WithRequestID(context.Background(), "REQ-CTX-999")
+	spanCtx, span := StartSpan(reqCtx, "GET /api/urls")
+	wantTraceID := span.SpanContext().TraceID().String()
+	wantSpanID := span.SpanContext().SpanID().String()
+
 	wrappedErr := errattr.WithAttrs(
 		pkgerr.WithStack(errors.New("query failed")),
 		slog.String("short_code", "ABC123"),
 		slog.String("user", "frodo"),
 	)
 	logger.ErrorContext(
-		reqCtx,
+		spanCtx,
 		"Successfully generated short code",
 		slog.String("user", "frodo"),
 		slog.String("password", "ofTheNineFingers"),
@@ -163,53 +195,59 @@ func TestNewRelicLogHandlerForwardingAndRedaction(t *testing.T) {
 		slog.Any("error", wrappedErr),
 		slog.Attr{}, // empty attr should be ignored
 	)
+	span.End()
 
 	if len(sink.logs) != 1 {
 		t.Fatalf("expected 1 forwarded log, got %d", len(sink.logs))
 	}
 
 	ev := sink.logs[0]
-	if ev.Severity != "ERROR" || ev.Message != "Successfully generated short code" {
-		t.Errorf("unexpected LogData header: severity=%q message=%q", ev.Severity, ev.Message)
+	if ev.rec.Severity() != otellog.SeverityError || ev.rec.Body().AsString() != "Successfully generated short code" {
+		t.Errorf("unexpected OTel LogRecord header: severity=%v body=%q", ev.rec.Severity(), ev.rec.Body().AsString())
 	}
-	if ev.Attributes["request_id"] != "REQ-CTX-999" {
-		t.Errorf("request_id = %v, want REQ-CTX-999", ev.Attributes["request_id"])
+	if ev.attr["request_id"] != "REQ-CTX-999" {
+		t.Errorf("request_id = %q, want REQ-CTX-999", ev.attr["request_id"])
 	}
-	if ev.Attributes["env"] != "test" {
-		t.Errorf("env = %v, want test", ev.Attributes["env"])
+	if ev.attr["trace_id"] != wantTraceID || ev.attr["span_id"] != wantSpanID {
+		t.Errorf("trace/span = (%q, %q), want (%q, %q)", ev.attr["trace_id"], ev.attr["span_id"], wantTraceID, wantSpanID)
 	}
-	if ev.Attributes["user"] != "[REDACTED]" {
-		t.Errorf("user = %v, want [REDACTED]", ev.Attributes["user"])
+	if ev.attr["env"] != "test" {
+		t.Errorf("env = %q, want test", ev.attr["env"])
 	}
-	if ev.Attributes["password"] != "[REDACTED]" {
-		t.Errorf("password = %v, want [REDACTED]", ev.Attributes["password"])
+	if ev.attr["user"] != "[REDACTED]" {
+		t.Errorf("user = %q, want [REDACTED]", ev.attr["user"])
 	}
-	if longURL, _ := ev.Attributes["long_url"].(string); !strings.Contains(longURL, "REDACTED") || strings.Contains(longURL, "secretPass") {
+	if ev.attr["password"] != "[REDACTED]" {
+		t.Errorf("password = %q, want [REDACTED]", ev.attr["password"])
+	}
+	if longURL := ev.attr["long_url"]; !strings.Contains(longURL, "REDACTED") || strings.Contains(longURL, "secretPass") {
 		t.Errorf("long_url not redacted: %q", longURL)
 	}
-	if ev.Attributes["error.short_code"] != "ABC123" {
-		t.Errorf("error.short_code = %v, want ABC123", ev.Attributes["error.short_code"])
+	if ev.attr["error.short_code"] != "ABC123" {
+		t.Errorf("error.short_code = %q, want ABC123", ev.attr["error.short_code"])
 	}
-	if ev.Attributes["error.user"] != "[REDACTED]" {
-		t.Errorf("error.user = %v, want [REDACTED]", ev.Attributes["error.user"])
+	if ev.attr["error.user"] != "[REDACTED]" {
+		t.Errorf("error.user = %q, want [REDACTED]", ev.attr["error.user"])
 	}
-	if stack, _ := ev.Attributes["error.stack_trace"].(string); stack == "" {
+	if ev.attr["error.stack_trace"] == "" {
 		t.Error("expected non-empty error.stack_trace")
 	}
 
-	// WithGroup must keep request_id at the root level rather than nesting it.
+	// WithGroup must keep request_id, trace_id, and span_id at the root level.
 	jsonBuf := &bytes.Buffer{}
 	groupedLogger := slog.New(WrapContextHandler(slog.NewJSONHandler(jsonBuf, nil))).
 		With(slog.String("env", "test")).
 		WithGroup("db")
-	groupedLogger.InfoContext(reqCtx, "query", slog.String("table", "users"))
+	groupedCtx, groupedSpan := StartSpan(reqCtx, "db.query")
+	groupedLogger.InfoContext(groupedCtx, "query", slog.String("table", "users"))
+	groupedSpan.End()
 
 	var groupedEntry map[string]any
 	if err := json.Unmarshal(jsonBuf.Bytes(), &groupedEntry); err != nil {
 		t.Fatalf("unmarshal grouped json: %v", err)
 	}
-	if groupedEntry["request_id"] != "REQ-CTX-999" {
-		t.Errorf("root request_id = %v, want REQ-CTX-999 (full=%s)", groupedEntry["request_id"], jsonBuf.String())
+	if groupedEntry["request_id"] != "REQ-CTX-999" || groupedEntry["trace_id"] == nil || groupedEntry["span_id"] == nil {
+		t.Errorf("expected root request_id/trace_id/span_id, got %s", jsonBuf.String())
 	}
 	dbGroup, _ := groupedEntry["db"].(map[string]any)
 	if dbGroup["table"] != "users" {
@@ -218,27 +256,19 @@ func TestNewRelicLogHandlerForwardingAndRedaction(t *testing.T) {
 	if _, nested := dbGroup["request_id"]; nested {
 		t.Errorf("request_id must not be nested inside group, got %s", jsonBuf.String())
 	}
-
-	// Transaction-scoped log routes through txn.RecordLog instead of app sink.
-	nrApp, err := newrelic.NewApplication(
-		newrelic.ConfigAppName("linko-test"),
-		newrelic.ConfigLicense("0123456789abcdef0123456789abcdef01234567"),
-		newrelic.ConfigEnabled(false),
-	)
-	if err != nil {
-		t.Fatalf("newrelic.NewApplication: %v", err)
-	}
-	txn := nrApp.StartTransaction("GET /api/urls")
-	defer txn.End()
-	txnCtx := newrelic.NewContext(reqCtx, txn)
-
-	logger.InfoContext(txnCtx, "Served request", slog.String("path", "/api/urls"))
-	if len(sink.logs) != 1 {
-		t.Errorf("expected transaction log to go to txn.RecordLog rather than app sink, sink len = %d", len(sink.logs))
-	}
 }
 
-func TestToNewRelicErrorRedaction(t *testing.T) {
+func TestRecordErrorRedactionAndSignalEndpointURL(t *testing.T) {
+	spanRecorder := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder))
+	prevTP := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	defer func() {
+		otel.SetTracerProvider(prevTP)
+		_ = tp.Shutdown(context.Background())
+	}()
+
+	ctx, span := StartSpan(context.Background(), "POST /api/shorten")
 	baseErr := errors.New("bcrypt hash invalid")
 	wrapped := errattr.WithAttrs(
 		pkgerr.WithStack(baseErr),
@@ -247,25 +277,51 @@ func TestToNewRelicErrorRedaction(t *testing.T) {
 		slog.String("password", "s3cret"),
 		slog.String("target", "https://admin:topSecret@example.com/hook"),
 	)
+	RecordError(ctx, wrapped)
+	span.End()
 
-	nrErr := toNewRelicError(wrapped)
-	if nrErr.Error() != "bcrypt hash invalid" {
-		t.Errorf("Message = %q, want %q", nrErr.Error(), "bcrypt hash invalid")
+	ended := spanRecorder.Ended()
+	if len(ended) != 1 {
+		t.Fatalf("expected 1 ended span, got %d", len(ended))
 	}
-	if len(nrErr.StackTrace()) == 0 {
-		t.Error("expected non-empty StackTrace converted from pkg/errors")
+	recorded := ended[0]
+	if recorded.Status().Code != codes.Error || recorded.Status().Description != "bcrypt hash invalid" {
+		t.Errorf("span status = %+v, want Error(bcrypt hash invalid)", recorded.Status())
 	}
-	attrs := nrErr.ErrorAttributes()
-	if got := attrs["short_code"]; got != "XYZ789" {
-		t.Errorf("short_code attr = %v, want XYZ789", got)
+	if len(recorded.Events()) != 1 || recorded.Events()[0].Name != "exception" {
+		t.Fatalf("expected 1 exception event, got %+v", recorded.Events())
 	}
-	if got := attrs["user"]; got != "[REDACTED]" {
-		t.Errorf("user attr = %v, want [REDACTED]", got)
+
+	evAttrs := make(map[string]string)
+	for _, kv := range recorded.Events()[0].Attributes {
+		evAttrs[string(kv.Key)] = kv.Value.Emit()
 	}
-	if got := attrs["password"]; got != "[REDACTED]" {
-		t.Errorf("password attr = %v, want [REDACTED]", got)
+	if evAttrs["exception.message"] != "bcrypt hash invalid" {
+		t.Errorf("exception.message = %q, want bcrypt hash invalid", evAttrs["exception.message"])
 	}
-	if target, _ := attrs["target"].(string); !strings.Contains(target, "REDACTED") || strings.Contains(target, "topSecret") {
+	if evAttrs["exception.stacktrace"] == "" {
+		t.Error("expected non-empty exception.stacktrace from pkg/errors")
+	}
+	if evAttrs["short_code"] != "XYZ789" {
+		t.Errorf("short_code = %q, want XYZ789", evAttrs["short_code"])
+	}
+	if evAttrs["user"] != "[REDACTED]" {
+		t.Errorf("user = %q, want [REDACTED]", evAttrs["user"])
+	}
+	if evAttrs["password"] != "[REDACTED]" {
+		t.Errorf("password = %q, want [REDACTED]", evAttrs["password"])
+	}
+	if target := evAttrs["target"]; !strings.Contains(target, "REDACTED") || strings.Contains(target, "topSecret") {
 		t.Errorf("target URL credentials not redacted: %q", target)
+	}
+
+	// Verify signalEndpointURL appends /v1/<signal> cleanly.
+	gotTraces, err := signalEndpointURL("https://otlp.nr-data.net", "/v1/traces")
+	if err != nil || gotTraces != "https://otlp.nr-data.net/v1/traces" {
+		t.Errorf("signalEndpointURL(nr) = (%q, %v), want https://otlp.nr-data.net/v1/traces", gotTraces, err)
+	}
+	gotPrefixed, err := signalEndpointURL("http://collector.local:4318/otel/", "/v1/metrics")
+	if err != nil || gotPrefixed != "http://collector.local:4318/otel/v1/metrics" {
+		t.Errorf("signalEndpointURL(prefixed) = (%q, %v), want http://collector.local:4318/otel/v1/metrics", gotPrefixed, err)
 	}
 }

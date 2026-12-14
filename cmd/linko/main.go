@@ -22,7 +22,7 @@ import (
 
 func main() {
 	// A single shared deadline for the whole shutdown sequence (pre-drain wait +
-	// server drain + New Relic flush), configurable via SHUTDOWN_TIMEOUT.
+	// server drain + OpenTelemetry flush), configurable via SHUTDOWN_TIMEOUT.
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
@@ -40,7 +40,7 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		closeLogger observability.CloseFunc
 	)
 	// Deferred first so file-rotator cleanup runs last, after DB cleanup and
-	// the New Relic flush.
+	// the OpenTelemetry flush.
 	defer func() {
 		if closeLogger == nil {
 			return
@@ -50,42 +50,59 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		}
 	}()
 
-	// New Relic is initialized before the logger so slog records can be
-	// forwarded to New Relic Logs when NEW_RELIC_APP_LOG_FORWARDING_ENABLED is
-	// true. Without a license key it returns (nil, nil).
-	nrApp, nrErr := observability.InitNewRelic(observability.NewRelicConfig{
-		LicenseKey:                           cfg.NewRelicLicenseKey,
-		AppName:                              cfg.NewRelicAppName,
-		AppLogForwardingEnabled:              cfg.NewRelicAppLogForwardingEnabled,
-		AIMonitoringEnabled:                  cfg.NewRelicAIMonitoringEnabled,
-		CustomInsightsEventsMaxSamplesStored: cfg.NewRelicCustomInsightsEventsMaxSamplesStored,
-	})
-	nrShutdownDone := false
+	otlpHeaders, headersErr := cfg.OTLPHeadersMap()
+
+	// OpenTelemetry is initialized before the logger and database so slog records
+	// can be forwarded via OTLP Logs when OTEL_LOG_FORWARDING_ENABLED is true and
+	// GORM's metric instruments bind to the configured MeterProvider.
+	// When OTEL_EXPORTER_OTLP_ENDPOINT is empty, OTLP export is disabled cleanly.
+	var (
+		telemetry *observability.Telemetry
+		otelErr   error
+	)
+	if headersErr != nil {
+		otelErr = headersErr
+	} else {
+		telemetry, otelErr = observability.InitTelemetry(ctx, observability.TelemetryConfig{
+			ServiceName:          cfg.OTELServiceName,
+			Env:                  cfg.Env,
+			Hostname:             cfg.Hostname,
+			Endpoint:             cfg.OTELExporterOTLPEndpoint,
+			Headers:              otlpHeaders,
+			LogForwardingEnabled: cfg.OTELLogForwardingEnabled,
+			MetricsTemporality:   cfg.EffectiveOTELMetricsTemporality(),
+		})
+	}
+
+	otelShutdownDone := false
 	defer func() {
 		// Safety net for early-return paths. The normal shutdown path below
-		// flushes New Relic with the shared SHUTDOWN_TIMEOUT deadline, so this
-		// only runs when we bail out before reaching it.
-		if nrShutdownDone || nrApp == nil {
+		// flushes OpenTelemetry with the shared SHUTDOWN_TIMEOUT deadline, so
+		// this only runs when we bail out before reaching it.
+		if otelShutdownDone || telemetry == nil {
 			return
 		}
-		nrApp.Shutdown(cfg.ShutdownTimeout)
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		defer flushCancel()
+		if err := telemetry.Shutdown(flushCtx); err != nil && logger != nil {
+			logger.Error("opentelemetry cleanup error", slog.Any("error", err))
+		}
 	}()
 
 	var err error
 	logger, closeLogger, err = observability.NewLogger(observability.LoggerConfig{
-		LogFile:               cfg.LogFile,
-		Env:                   cfg.Env,
-		Level:                 cfg.LogLevel,
-		Hostname:              cfg.Hostname,
-		NewRelic:              nrApp,
-		NewRelicLogForwarding: cfg.NewRelicAppLogForwardingEnabled,
+		LogFile:    cfg.LogFile,
+		Env:        cfg.Env,
+		Level:      cfg.LogLevel,
+		Hostname:   cfg.Hostname,
+		OTelLogger: telemetry.LogLogger(),
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to initialize logger: %v\n", err)
 		return 1
 	}
-	if nrErr != nil {
-		logger.Error("failed to initialize new relic", slog.Any("error", nrErr))
+	if otelErr != nil {
+		logger.Error("failed to initialize opentelemetry", slog.Any("error", otelErr))
 		return 1
 	}
 
@@ -129,9 +146,8 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 
 	// Note: urlMod registers the catch-all GET /:shortCode route, so it is registered last.
 	srv := httpserver.New(httpserver.ServerConfig{
-		Port:     cfg.Port,
-		Logger:   logger,
-		NewRelic: nrApp,
+		Port:   cfg.Port,
+		Logger: logger,
 		Modules: []httpserver.RouteRegistrar{
 			systemMod,
 			userMod,
@@ -159,9 +175,9 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		systemMod.MarkShuttingDown()
 	}
 
-	// One shared deadline for pre-drain propagation, server shutdown, and the New
-	// Relic flush; remaining time carries over between phases instead of each
-	// getting its own unbounded budget.
+	// One shared deadline for pre-drain propagation, server shutdown, and the
+	// OpenTelemetry flush; remaining time carries over between phases instead of
+	// each getting its own unbounded budget.
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer shutdownCancel()
 
@@ -192,17 +208,12 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		return 1
 	}
 
-	// Flush any buffered traces and logs within the remaining shutdown budget.
-	if nrApp != nil {
-		nrShutdownDone = true
-		remaining := cfg.ShutdownTimeout
-		if deadline, ok := shutdownCtx.Deadline(); ok {
-			remaining = time.Until(deadline)
-			if remaining < 0 {
-				remaining = 0
-			}
+	// Flush any buffered traces, metrics, and logs within the remaining shutdown budget.
+	if telemetry != nil {
+		otelShutdownDone = true
+		if err := telemetry.Shutdown(shutdownCtx); err != nil {
+			logger.Error("failed to flush opentelemetry providers", slog.Any("error", err))
 		}
-		nrApp.Shutdown(remaining)
 	}
 
 	return 0

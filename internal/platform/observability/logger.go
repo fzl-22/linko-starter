@@ -12,8 +12,8 @@ import (
 
 	"github.com/lmittmann/tint"
 	"github.com/mattn/go-isatty"
-	"github.com/newrelic/go-agent/v3/newrelic"
 	pkgerr "github.com/pkg/errors"
+	otellog "go.opentelemetry.io/otel/log"
 	"gopkg.in/natefinch/lumberjack.v2"
 
 	"boot.dev/linko/internal/build"
@@ -26,13 +26,12 @@ type CloseFunc func() error
 // its own configuration (Viper), so they work from .env, environment
 // variables, or CLI flags.
 type LoggerConfig struct {
-	LogFile               string
-	Env                   string
-	Level                 string
-	Hostname              string
-	NewRelic              *newrelic.Application
-	NewRelicLogForwarding bool
-	Stderr                io.Writer // optional; defaults to os.Stderr
+	LogFile    string
+	Env        string
+	Level      string
+	Hostname   string
+	OTelLogger otellog.Logger
+	Stderr     io.Writer // optional; defaults to os.Stderr
 }
 
 // ParseLogLevel resolves the configured log level string, defaulting to INFO in
@@ -96,8 +95,8 @@ func NewLogger(cfg LoggerConfig) (*slog.Logger, CloseFunc, error) {
 	handlers := []slog.Handler{consoleHandler}
 	closeFn := func() error { return nil }
 
-	// File and New Relic sinks never drop below INFO (so DEBUG logs stay on local
-	// stderr), while honoring stricter operator thresholds like WARN or ERROR.
+	// File and OpenTelemetry sinks never drop below INFO (so DEBUG logs stay on
+	// local stderr), while honoring stricter operator thresholds like WARN or ERROR.
 	sinkLevel := max(slog.LevelInfo, consoleLevel)
 
 	if len(cfg.LogFile) > 0 {
@@ -118,8 +117,8 @@ func NewLogger(cfg LoggerConfig) (*slog.Logger, CloseFunc, error) {
 		handlers = append(handlers, fileHandler)
 	}
 
-	if cfg.NewRelic != nil && cfg.NewRelicLogForwarding {
-		handlers = append(handlers, newNewRelicLogHandler(cfg.NewRelic, sinkLevel))
+	if cfg.OTelLogger != nil {
+		handlers = append(handlers, newOTelLogHandler(cfg.OTelLogger, sinkLevel))
 	}
 
 	var rootHandler slog.Handler

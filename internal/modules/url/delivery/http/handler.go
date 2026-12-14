@@ -5,11 +5,11 @@ import (
 	"strings"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/newrelic/go-agent/v3/newrelic"
 
 	"boot.dev/linko/internal/modules/url/domain"
 	"boot.dev/linko/internal/modules/url/usecase"
 	"boot.dev/linko/internal/platform/httpserver/middleware"
+	"boot.dev/linko/internal/platform/observability"
 )
 
 type Handler struct {
@@ -31,10 +31,18 @@ func (h *Handler) RegisterRoutes(app *fiber.App) {
 	app.Get("/:shortCode", h.Redirect)
 }
 
-func (h *Handler) ShortenLink(c fiber.Ctx) error {
-	if txn := newrelic.FromContext(c.Context()); txn != nil {
-		defer txn.StartSegment("handler.shorten_link").End()
+func startHandlerSpan(c fiber.Ctx, name string) func() {
+	parentCtx := c.Context()
+	spanCtx, span := observability.StartSpan(parentCtx, name)
+	c.SetContext(spanCtx)
+	return func() {
+		span.End()
+		c.SetContext(parentCtx)
 	}
+}
+
+func (h *Handler) ShortenLink(c fiber.Ctx) error {
+	defer startHandlerSpan(c, "handler.shorten_link")()
 
 	userID, _ := middleware.CurrentUserID(c)
 	longURL := strings.Clone(c.FormValue("url"))
@@ -59,9 +67,7 @@ func (h *Handler) ShortenLink(c fiber.Ctx) error {
 }
 
 func (h *Handler) Redirect(c fiber.Ctx) error {
-	if txn := newrelic.FromContext(c.Context()); txn != nil {
-		defer txn.StartSegment("handler.redirect").End()
-	}
+	defer startHandlerSpan(c, "handler.redirect")()
 
 	shortCode := strings.Clone(c.Params("shortCode"))
 
@@ -80,9 +86,7 @@ func (h *Handler) Redirect(c fiber.Ctx) error {
 }
 
 func (h *Handler) ListURLs(c fiber.Ctx) error {
-	if txn := newrelic.FromContext(c.Context()); txn != nil {
-		defer txn.StartSegment("handler.list_urls").End()
-	}
+	defer startHandlerSpan(c, "handler.list_urls")()
 
 	urls, err := h.urlUsecase.List(c.Context())
 	if err != nil {
@@ -93,9 +97,7 @@ func (h *Handler) ListURLs(c fiber.Ctx) error {
 }
 
 func (h *Handler) Stats(c fiber.Ctx) error {
-	if txn := newrelic.FromContext(c.Context()); txn != nil {
-		defer txn.StartSegment("handler.stats").End()
-	}
+	defer startHandlerSpan(c, "handler.stats")()
 
 	stats, err := h.urlUsecase.GetStats(c.Context())
 	if err != nil {

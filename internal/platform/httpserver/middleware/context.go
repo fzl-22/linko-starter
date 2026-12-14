@@ -56,7 +56,7 @@ func HTTPError(c fiber.Ctx, status int, err error) error {
 	}
 
 	if status >= fiber.StatusInternalServerError && err != nil {
-		observability.NoticeError(c.Context(), err)
+		observability.RecordError(c.Context(), err)
 	}
 
 	msg := err.Error()

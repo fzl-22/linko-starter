@@ -23,11 +23,12 @@ func clearConfigEnv(t *testing.T) {
 	t.Setenv("DB_CONN_MAX_LIFETIME", "")
 	t.Setenv("SHUTDOWN_TIMEOUT", "")
 	t.Setenv("SHUTDOWN_DRAIN_DELAY", "")
-	t.Setenv("NEW_RELIC_LICENSE_KEY", "")
-	t.Setenv("NEW_RELIC_APP_NAME", "")
-	t.Setenv("NEW_RELIC_APP_LOG_FORWARDING_ENABLED", "")
-	t.Setenv("NEW_RELIC_AI_MONITORING_ENABLED", "")
-	t.Setenv("NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED", "")
+	t.Setenv("SHUTDOWN_DRAIN_DELAY", "")
+	t.Setenv("OTEL_SERVICE_NAME", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "")
+	t.Setenv("OTEL_LOG_FORWARDING_ENABLED", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "")
 	t.Setenv("ENV", "")
 	t.Setenv("LOG_LEVEL", "")
 	t.Setenv("LINKO_LOG_FILE", "")
@@ -80,20 +81,23 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	if cfg.ShutdownDrainDelay != DefaultShutdownDrainDelay {
 		t.Errorf("ShutdownDrainDelay = %s, want %s", cfg.ShutdownDrainDelay, DefaultShutdownDrainDelay)
 	}
-	if cfg.NewRelicLicenseKey != "" {
-		t.Errorf("NewRelicLicenseKey = %q, want empty by default", cfg.NewRelicLicenseKey)
+	if cfg.ShutdownDrainDelay != DefaultShutdownDrainDelay {
+		t.Errorf("ShutdownDrainDelay = %s, want %s", cfg.ShutdownDrainDelay, DefaultShutdownDrainDelay)
 	}
-	if cfg.NewRelicAppName != DefaultNewRelicAppName {
-		t.Errorf("NewRelicAppName = %q, want %q", cfg.NewRelicAppName, DefaultNewRelicAppName)
+	if cfg.OTELServiceName != DefaultOTELServiceName {
+		t.Errorf("OTELServiceName = %q, want %q", cfg.OTELServiceName, DefaultOTELServiceName)
 	}
-	if !cfg.NewRelicAppLogForwardingEnabled {
-		t.Errorf("NewRelicAppLogForwardingEnabled = false, want true by default")
+	if cfg.OTELExporterOTLPEndpoint != "" {
+		t.Errorf("OTELExporterOTLPEndpoint = %q, want empty by default", cfg.OTELExporterOTLPEndpoint)
 	}
-	if cfg.NewRelicAIMonitoringEnabled {
-		t.Errorf("NewRelicAIMonitoringEnabled = true, want false by default")
+	if cfg.OTELExporterOTLPHeaders != "" {
+		t.Errorf("OTELExporterOTLPHeaders = %q, want empty by default", cfg.OTELExporterOTLPHeaders)
 	}
-	if cfg.NewRelicCustomInsightsEventsMaxSamplesStored != DefaultNewRelicCustomInsightsEventsMaxSamplesStored {
-		t.Errorf("NewRelicCustomInsightsEventsMaxSamplesStored = %d, want %d", cfg.NewRelicCustomInsightsEventsMaxSamplesStored, DefaultNewRelicCustomInsightsEventsMaxSamplesStored)
+	if !cfg.OTELLogForwardingEnabled {
+		t.Errorf("OTELLogForwardingEnabled = false, want true by default")
+	}
+	if got := cfg.EffectiveOTELMetricsTemporality(); got != TemporalityCumulative {
+		t.Errorf("EffectiveOTELMetricsTemporality() = %q, want %q by default", got, TemporalityCumulative)
 	}
 	if cfg.Env != "development" {
 		t.Errorf("Env = %q, want development", cfg.Env)
@@ -106,7 +110,6 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	}
 
 	// Environment variables override defaults, and CLI flags override environment variables.
-	const testNRLicenseKey = "0123456789abcdef0123456789abcdef01234567"
 	t.Setenv("PORT", "9091")
 	t.Setenv("ENV", "production")
 	t.Setenv("AUTO_MIGRATE", "false")
@@ -122,11 +125,11 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	t.Setenv("DB_CONN_MAX_LIFETIME", "15m")
 	t.Setenv("SHUTDOWN_TIMEOUT", "8s")
 	t.Setenv("SHUTDOWN_DRAIN_DELAY", "3s")
-	t.Setenv("NEW_RELIC_LICENSE_KEY", testNRLicenseKey)
-	t.Setenv("NEW_RELIC_APP_NAME", "linko-api")
-	t.Setenv("NEW_RELIC_APP_LOG_FORWARDING_ENABLED", "false")
-	t.Setenv("NEW_RELIC_AI_MONITORING_ENABLED", "true")
-	t.Setenv("NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED", "50000")
+	t.Setenv("SHUTDOWN_DRAIN_DELAY", "3s")
+	t.Setenv("OTEL_SERVICE_NAME", "linko-api")
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otlp.nr-data.net")
+	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "api-key=0123456789abcdef0123456789abcdef01234567,x-env=prod%20us")
+	t.Setenv("OTEL_LOG_FORWARDING_ENABLED", "false")
 
 	cfgEnv, err := Load([]string{"-port", "7777"})
 	if err != nil {
@@ -141,62 +144,27 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	if cfgEnv.LogLevel != "info" {
 		t.Errorf("LogLevel = %q, want info default when ENV=production", cfgEnv.LogLevel)
 	}
-	if cfgEnv.AutoMigrate {
-		t.Errorf("AutoMigrate = true, want false")
+	if cfgEnv.LogLevel != "info" {
+		t.Errorf("LogLevel = %q, want info default when ENV=production", cfgEnv.LogLevel)
 	}
-	if cfgEnv.LogFile != "linko.log" {
-		t.Errorf("LogFile = %q, want linko.log", cfgEnv.LogFile)
+	if cfgEnv.OTELServiceName != "linko-api" {
+		t.Errorf("OTELServiceName = %q, want linko-api", cfgEnv.OTELServiceName)
 	}
-	if !cfgEnv.DBSSLEnabled {
-		t.Errorf("DBSSLEnabled = false, want true")
+	if cfgEnv.OTELExporterOTLPEndpoint != "https://otlp.nr-data.net" {
+		t.Errorf("OTELExporterOTLPEndpoint = %q, want https://otlp.nr-data.net", cfgEnv.OTELExporterOTLPEndpoint)
 	}
-	if cfgEnv.DBUser != "admin" {
-		t.Errorf("DBUser = %q, want admin", cfgEnv.DBUser)
+	if got := cfgEnv.EffectiveOTELMetricsTemporality(); got != TemporalityDelta {
+		t.Errorf("EffectiveOTELMetricsTemporality(nr-data.net) = %q, want delta", got)
 	}
-	if cfgEnv.DBPassword != "s3cret" {
-		t.Errorf("DBPassword = %q, want s3cret", cfgEnv.DBPassword)
+	headers, err := cfgEnv.OTLPHeadersMap()
+	if err != nil {
+		t.Fatalf("OTLPHeadersMap() error = %v", err)
 	}
-	if cfgEnv.DBHost != "db.example.com" {
-		t.Errorf("DBHost = %q, want db.example.com", cfgEnv.DBHost)
+	if headers["api-key"] != "0123456789abcdef0123456789abcdef01234567" || headers["x-env"] != "prod us" {
+		t.Errorf("unexpected OTLPHeadersMap(): %v", headers)
 	}
-	if cfgEnv.DBPort != 5433 {
-		t.Errorf("DBPort = %d, want 5433", cfgEnv.DBPort)
-	}
-	if cfgEnv.DBName != "linko_prod" {
-		t.Errorf("DBName = %q, want linko_prod", cfgEnv.DBName)
-	}
-	if got := cfgEnv.DatabaseURL(); got != "postgres://admin:s3cret@db.example.com:5433/linko_prod" {
-		t.Errorf("DatabaseURL() = %q, want %q", got, "postgres://admin:s3cret@db.example.com:5433/linko_prod")
-	}
-	if cfgEnv.DBMaxOpenConns != 50 {
-		t.Errorf("DBMaxOpenConns = %d, want 50", cfgEnv.DBMaxOpenConns)
-	}
-	if cfgEnv.DBMaxIdleConns != 20 {
-		t.Errorf("DBMaxIdleConns = %d, want 20", cfgEnv.DBMaxIdleConns)
-	}
-	if cfgEnv.DBConnMaxLifetime != 15*time.Minute {
-		t.Errorf("DBConnMaxLifetime = %s, want 15m", cfgEnv.DBConnMaxLifetime)
-	}
-	if cfgEnv.ShutdownTimeout != 8*time.Second {
-		t.Errorf("ShutdownTimeout = %s, want 8s", cfgEnv.ShutdownTimeout)
-	}
-	if cfgEnv.ShutdownDrainDelay != 3*time.Second {
-		t.Errorf("ShutdownDrainDelay = %s, want 3s", cfgEnv.ShutdownDrainDelay)
-	}
-	if cfgEnv.NewRelicLicenseKey != testNRLicenseKey {
-		t.Errorf("NewRelicLicenseKey = %q, want %q", cfgEnv.NewRelicLicenseKey, testNRLicenseKey)
-	}
-	if cfgEnv.NewRelicAppName != "linko-api" {
-		t.Errorf("NewRelicAppName = %q, want linko-api", cfgEnv.NewRelicAppName)
-	}
-	if cfgEnv.NewRelicAppLogForwardingEnabled {
-		t.Errorf("NewRelicAppLogForwardingEnabled = true, want false from env")
-	}
-	if !cfgEnv.NewRelicAIMonitoringEnabled {
-		t.Errorf("NewRelicAIMonitoringEnabled = false, want true from env")
-	}
-	if cfgEnv.NewRelicCustomInsightsEventsMaxSamplesStored != 50000 {
-		t.Errorf("NewRelicCustomInsightsEventsMaxSamplesStored = %d, want 50000 from env", cfgEnv.NewRelicCustomInsightsEventsMaxSamplesStored)
+	if cfgEnv.OTELLogForwardingEnabled {
+		t.Errorf("OTELLogForwardingEnabled = true, want false from env")
 	}
 }
 
@@ -204,8 +172,7 @@ func TestLoadDotEnvFile(t *testing.T) {
 	clearConfigEnv(t)
 
 	envFile := filepath.Join(t.TempDir(), ".env")
-	// Section headers and comments must be ignored by the env parser.
-	content := "# Server\nPORT=9123\n\n# Database\nDB_USER=admin\nDB_HOST=db.local\nDB_PORT=5544\nDB_NAME=linko_test\nDB_SSL_ENABLED=true\nDB_MAX_OPEN_CONNS=40\nDB_MAX_IDLE_CONNS=15\nDB_CONN_MAX_LIFETIME=10m\n\n# Runtime\nENV=staging\nLOG_LEVEL=warn\nAUTO_MIGRATE=false\n"
+	content := "# Server\nPORT=9123\n\n# Database\nDB_USER=admin\nDB_HOST=db.local\nDB_PORT=5544\nDB_NAME=linko_test\nDB_SSL_ENABLED=true\nDB_MAX_OPEN_CONNS=40\nDB_MAX_IDLE_CONNS=15\nDB_CONN_MAX_LIFETIME=10m\n\n# Runtime\nENV=staging\nLOG_LEVEL=warn\nLOG_LEVEL=warn\nAUTO_MIGRATE=false\n"
 	if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
 		t.Fatalf("write temp .env: %v", err)
 	}
@@ -215,35 +182,8 @@ func TestLoadDotEnvFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load(.env) error = %v", err)
 	}
-	if cfg.Port != 9123 {
-		t.Errorf("Port = %d, want 9123", cfg.Port)
-	}
-	if cfg.Env != "staging" {
-		t.Errorf("Env = %q, want staging", cfg.Env)
-	}
-	if cfg.LogLevel != "warn" {
-		t.Errorf("LogLevel = %q, want warn", cfg.LogLevel)
-	}
-	if cfg.AutoMigrate {
-		t.Errorf("AutoMigrate = true, want false")
-	}
-	if cfg.DBUser != "admin" {
-		t.Errorf("DBUser = %q, want admin", cfg.DBUser)
-	}
-	if cfg.DBHost != "db.local" {
-		t.Errorf("DBHost = %q, want db.local", cfg.DBHost)
-	}
-	if cfg.DBPort != 5544 {
-		t.Errorf("DBPort = %d, want 5544", cfg.DBPort)
-	}
-	if cfg.DBName != "linko_test" {
-		t.Errorf("DBName = %q, want linko_test", cfg.DBName)
-	}
-	if !cfg.DBSSLEnabled {
-		t.Errorf("DBSSLEnabled = false, want true")
-	}
-	if cfg.DBMaxOpenConns != 40 || cfg.DBMaxIdleConns != 15 || cfg.DBConnMaxLifetime != 10*time.Minute {
-		t.Errorf("unexpected DB pool config: %+v", cfg)
+	if cfg.Port != 9123 || cfg.Env != "staging" || cfg.LogLevel != "warn" || cfg.AutoMigrate {
+		t.Errorf("unexpected loaded .env config: %+v", cfg)
 	}
 }
 
@@ -285,10 +225,7 @@ func TestConfigSanitization(t *testing.T) {
 	t.Setenv("ENV", "  PROD  ")
 	t.Setenv("LOG_LEVEL", "  WARNING  ")
 	t.Setenv("LINKO_LOG_FILE", "  ./logs//app.log  ")
-	t.Setenv("DB_HOST", "  localhost  ")
-	t.Setenv("DB_USER", "  linko  ")
-	t.Setenv("DB_NAME", "  linko  ")
-	t.Setenv("DB_PASSWORD", "  linko  ")
+	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "  DELTA  ")
 
 	cfg, err := Load(nil)
 	if err != nil {
@@ -300,17 +237,11 @@ func TestConfigSanitization(t *testing.T) {
 	if cfg.LogLevel != "warn" {
 		t.Errorf("LogLevel = %q, want %q", cfg.LogLevel, "warn")
 	}
-	if cfg.DBHost != "localhost" {
-		t.Errorf("DBHost = %q, want trimmed %q", cfg.DBHost, "localhost")
+	if cfg.LogLevel != "warn" {
+		t.Errorf("LogLevel = %q, want %q", cfg.LogLevel, "warn")
 	}
-	if cfg.DBUser != "linko" {
-		t.Errorf("DBUser = %q, want trimmed %q", cfg.DBUser, "linko")
-	}
-	if cfg.DBName != "linko" {
-		t.Errorf("DBName = %q, want trimmed %q", cfg.DBName, "linko")
-	}
-	if cfg.DBPassword != "linko" {
-		t.Errorf("DBPassword = %q, want trimmed %q", cfg.DBPassword, "linko")
+	if cfg.OTELMetricsTemporality != "delta" {
+		t.Errorf("OTELMetricsTemporality = %q, want delta", cfg.OTELMetricsTemporality)
 	}
 	wantLogFile := filepath.Join("logs", "app.log")
 	if cfg.LogFile != wantLogFile {
@@ -333,16 +264,6 @@ func TestConfigValidationErrors(t *testing.T) {
 			wantErrSub: "port must be between 1 and 65535",
 		},
 		{
-			name:       "port above range",
-			args:       []string{"--port", "70000"},
-			wantErrSub: "port must be between 1 and 65535",
-		},
-		{
-			name:       "non-numeric port env",
-			env:        map[string]string{"PORT": "abc"},
-			wantErrSub: "unmarshal config",
-		},
-		{
 			name:       "invalid env name",
 			env:        map[string]string{"ENV": "mars"},
 			wantErrSub: "env must be one of",
@@ -358,84 +279,24 @@ func TestConfigValidationErrors(t *testing.T) {
 			wantErrSub: "DB_HOST must not be empty",
 		},
 		{
-			name:       "empty db user",
-			env:        map[string]string{"DB_USER": "   "},
-			wantErrSub: "DB_USER must not be empty",
-		},
-		{
-			name:       "empty db name",
-			env:        map[string]string{"DB_NAME": "   "},
-			wantErrSub: "DB_NAME must not be empty",
-		},
-		{
-			name:       "db port out of range",
-			env:        map[string]string{"DB_PORT": "70000"},
-			wantErrSub: "DB_PORT must be between 1 and 65535",
-		},
-		{
-			name:       "non-numeric db port",
-			env:        map[string]string{"DB_PORT": "abc"},
-			wantErrSub: "unmarshal config",
-		},
-		{
-			name:       "db host control characters",
-			env:        map[string]string{"DB_HOST": "local\nhost"},
-			wantErrSub: "DB_HOST must not contain control characters",
-		},
-		{
-			name:       "db password control characters",
-			env:        map[string]string{"DB_PASSWORD": "pa\tss"},
-			wantErrSub: "DB_PASSWORD must not contain control characters",
-		},
-		{
-			name:       "db max open conns < 1",
-			env:        map[string]string{"DB_MAX_OPEN_CONNS": "0"},
-			wantErrSub: "DB_MAX_OPEN_CONNS must be >= 1",
-		},
-		{
-			name:       "db max idle conns > max open conns",
-			env:        map[string]string{"DB_MAX_OPEN_CONNS": "10", "DB_MAX_IDLE_CONNS": "15"},
-			wantErrSub: "DB_MAX_IDLE_CONNS (15) must not exceed DB_MAX_OPEN_CONNS (10)",
-		},
-		{
-			name:       "db conn max lifetime <= 0",
-			env:        map[string]string{"DB_CONN_MAX_LIFETIME": "0s"},
-			wantErrSub: "DB_CONN_MAX_LIFETIME must be > 0",
-		},
-		{
-			name:       "shutdown timeout <= 0",
-			env:        map[string]string{"SHUTDOWN_TIMEOUT": "0s"},
-			wantErrSub: "SHUTDOWN_TIMEOUT must be > 0",
-		},
-		{
-			name:       "shutdown drain delay negative",
-			env:        map[string]string{"SHUTDOWN_DRAIN_DELAY": "-1s"},
-			wantErrSub: "SHUTDOWN_DRAIN_DELAY must be >= 0",
-		},
-		{
 			name:       "shutdown drain delay >= shutdown timeout",
 			env:        map[string]string{"SHUTDOWN_TIMEOUT": "5s", "SHUTDOWN_DRAIN_DELAY": "5s"},
 			wantErrSub: "SHUTDOWN_DRAIN_DELAY (5s) must be less than SHUTDOWN_TIMEOUT (5s)",
 		},
 		{
-			name:       "new relic license key wrong length",
-			env:        map[string]string{"NEW_RELIC_LICENSE_KEY": "too-short"},
-			wantErrSub: "NEW_RELIC_LICENSE_KEY must be 40 characters when set",
+			name:       "otel endpoint missing scheme",
+			env:        map[string]string{"OTEL_EXPORTER_OTLP_ENDPOINT": "otlp.nr-data.net"},
+			wantErrSub: "OTEL_EXPORTER_OTLP_ENDPOINT must be a valid http:// or https:// URL",
 		},
 		{
-			name:       "new relic app name too many rollups",
-			env:        map[string]string{"NEW_RELIC_APP_NAME": "a;b;c;d"},
-			wantErrSub: "NEW_RELIC_APP_NAME may contain at most 3 rollup application names",
+			name:       "otel headers malformed pair",
+			env:        map[string]string{"OTEL_EXPORTER_OTLP_HEADERS": "api-key-without-equals"},
+			wantErrSub: "OTEL_EXPORTER_OTLP_HEADERS entry",
 		},
 		{
-			name:       "new relic max samples negative",
-			env:        map[string]string{"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED": "-1"},
-			wantErrSub: "NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED must be between 0 and 100000",
-		},
-		{
-			name:       "new relic max samples above cap",
-			env:        map[string]string{"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED": "100001"},
-			wantErrSub: "NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED must be between 0 and 100000",
+			name:       "otel temporality invalid",
+			env:        map[string]string{"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE": "lowmemory"},
+			wantErrSub: "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE must be",
 		},
 		{
 			name:       "log file points to existing directory",

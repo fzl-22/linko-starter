@@ -19,34 +19,32 @@ import (
 )
 
 const (
-	DefaultPort                                         = 8899
-	DefaultEnv                                          = "development"
-	DefaultDBUser                                       = "linko"
-	DefaultDBPassword                                   = "linko"
-	DefaultDBHost                                       = "localhost"
-	DefaultDBPort                                       = 5432
-	DefaultDBName                                       = "linko"
-	DefaultDBSSLEnabled                                 = false
-	DefaultDBMaxOpenConns                               = 25
-	DefaultDBMaxIdleConns                               = 10
-	DefaultDBConnMaxLifetime                            = 5 * time.Minute
-	DefaultShutdownTimeout                              = 10 * time.Second
-	DefaultShutdownDrainDelay                           = 2 * time.Second
-	DefaultNewRelicAppName                              = "linko"
-	DefaultNewRelicAppLogForwardingEnabled              = true
-	DefaultNewRelicAIMonitoringEnabled                  = false
-	DefaultNewRelicCustomInsightsEventsMaxSamplesStored = 10000
+	DefaultPort               = 8899
+	DefaultEnv                = "development"
+	DefaultDBUser             = "linko"
+	DefaultDBPassword         = "linko"
+	DefaultDBHost             = "localhost"
+	DefaultDBPort             = 5432
+	DefaultDBName             = "linko"
+	DefaultDBSSLEnabled       = false
+	DefaultDBMaxOpenConns     = 25
+	DefaultDBMaxIdleConns     = 10
+	DefaultDBConnMaxLifetime  = 5 * time.Minute
+	DefaultShutdownTimeout    = 10 * time.Second
+	DefaultShutdownDrainDelay = 2 * time.Second
+	DefaultOTELServiceName    = "linko"
+	DefaultOTELLogForwarding  = true
+	TemporalityDelta          = "delta"
+	TemporalityCumulative     = "cumulative"
 
-	MinPort                                = 1
-	MaxPort                                = 65535
-	NewRelicLicenseKeyLength               = 40
-	MaxNewRelicAppNameRollups              = 3
-	MaxNewRelicCustomInsightsEventsSamples = 100000
+	MinPort = 1
+	MaxPort = 65535
 )
 
 var (
-	allowedEnvs      = []string{"development", "staging", "production", "test"}
-	allowedLogLevels = []string{"debug", "info", "warn", "error"}
+	allowedEnvs          = []string{"development", "staging", "production", "test"}
+	allowedLogLevels     = []string{"debug", "info", "warn", "error"}
+	allowedTemporalities = []string{"", TemporalityDelta, TemporalityCumulative}
 )
 
 var envAliases = map[string]string{
@@ -60,28 +58,28 @@ var logLevelAliases = map[string]string{
 }
 
 type Config struct {
-	Port                                         int           `mapstructure:"PORT"`
-	DBUser                                       string        `mapstructure:"DB_USER"`
-	DBPassword                                   string        `mapstructure:"DB_PASSWORD"`
-	DBHost                                       string        `mapstructure:"DB_HOST"`
-	DBPort                                       int           `mapstructure:"DB_PORT"`
-	DBName                                       string        `mapstructure:"DB_NAME"`
-	DBSSLEnabled                                 bool          `mapstructure:"DB_SSL_ENABLED"`
-	DBMaxOpenConns                               int           `mapstructure:"DB_MAX_OPEN_CONNS"`
-	DBMaxIdleConns                               int           `mapstructure:"DB_MAX_IDLE_CONNS"`
-	DBConnMaxLifetime                            time.Duration `mapstructure:"DB_CONN_MAX_LIFETIME"`
-	ShutdownTimeout                              time.Duration `mapstructure:"SHUTDOWN_TIMEOUT"`
-	ShutdownDrainDelay                           time.Duration `mapstructure:"SHUTDOWN_DRAIN_DELAY"`
-	NewRelicLicenseKey                           string        `mapstructure:"NEW_RELIC_LICENSE_KEY"`
-	NewRelicAppName                              string        `mapstructure:"NEW_RELIC_APP_NAME"`
-	NewRelicAppLogForwardingEnabled              bool          `mapstructure:"NEW_RELIC_APP_LOG_FORWARDING_ENABLED"`
-	NewRelicAIMonitoringEnabled                  bool          `mapstructure:"NEW_RELIC_AI_MONITORING_ENABLED"`
-	NewRelicCustomInsightsEventsMaxSamplesStored int           `mapstructure:"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED"`
-	Env                                          string        `mapstructure:"ENV"`
-	LogLevel                                     string        `mapstructure:"LOG_LEVEL"`
-	Hostname                                     string        `mapstructure:"-"`
-	LogFile                                      string        `mapstructure:"LINKO_LOG_FILE"`
-	AutoMigrate                                  bool          `mapstructure:"AUTO_MIGRATE"`
+	Port                     int           `mapstructure:"PORT"`
+	DBUser                   string        `mapstructure:"DB_USER"`
+	DBPassword               string        `mapstructure:"DB_PASSWORD"`
+	DBHost                   string        `mapstructure:"DB_HOST"`
+	DBPort                   int           `mapstructure:"DB_PORT"`
+	DBName                   string        `mapstructure:"DB_NAME"`
+	DBSSLEnabled             bool          `mapstructure:"DB_SSL_ENABLED"`
+	DBMaxOpenConns           int           `mapstructure:"DB_MAX_OPEN_CONNS"`
+	DBMaxIdleConns           int           `mapstructure:"DB_MAX_IDLE_CONNS"`
+	DBConnMaxLifetime        time.Duration `mapstructure:"DB_CONN_MAX_LIFETIME"`
+	ShutdownTimeout          time.Duration `mapstructure:"SHUTDOWN_TIMEOUT"`
+	ShutdownDrainDelay       time.Duration `mapstructure:"SHUTDOWN_DRAIN_DELAY"`
+	OTELServiceName          string        `mapstructure:"OTEL_SERVICE_NAME"`
+	OTELExporterOTLPEndpoint string        `mapstructure:"OTEL_EXPORTER_OTLP_ENDPOINT"`
+	OTELExporterOTLPHeaders  string        `mapstructure:"OTEL_EXPORTER_OTLP_HEADERS"`
+	OTELLogForwardingEnabled bool          `mapstructure:"OTEL_LOG_FORWARDING_ENABLED"`
+	OTELMetricsTemporality   string        `mapstructure:"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"`
+	Env                      string        `mapstructure:"ENV"`
+	LogLevel                 string        `mapstructure:"LOG_LEVEL"`
+	Hostname                 string        `mapstructure:"-"`
+	LogFile                  string        `mapstructure:"LINKO_LOG_FILE"`
+	AutoMigrate              bool          `mapstructure:"AUTO_MIGRATE"`
 }
 
 func Load(args []string) (Config, error) {
@@ -99,11 +97,11 @@ func Load(args []string) (Config, error) {
 	v.SetDefault("DB_CONN_MAX_LIFETIME", DefaultDBConnMaxLifetime)
 	v.SetDefault("SHUTDOWN_TIMEOUT", DefaultShutdownTimeout)
 	v.SetDefault("SHUTDOWN_DRAIN_DELAY", DefaultShutdownDrainDelay)
-	v.SetDefault("NEW_RELIC_LICENSE_KEY", "")
-	v.SetDefault("NEW_RELIC_APP_NAME", DefaultNewRelicAppName)
-	v.SetDefault("NEW_RELIC_APP_LOG_FORWARDING_ENABLED", DefaultNewRelicAppLogForwardingEnabled)
-	v.SetDefault("NEW_RELIC_AI_MONITORING_ENABLED", DefaultNewRelicAIMonitoringEnabled)
-	v.SetDefault("NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED", DefaultNewRelicCustomInsightsEventsMaxSamplesStored)
+	v.SetDefault("OTEL_SERVICE_NAME", DefaultOTELServiceName)
+	v.SetDefault("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	v.SetDefault("OTEL_EXPORTER_OTLP_HEADERS", "")
+	v.SetDefault("OTEL_LOG_FORWARDING_ENABLED", DefaultOTELLogForwarding)
+	v.SetDefault("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "")
 	v.SetDefault("ENV", DefaultEnv)
 	v.SetDefault("LOG_LEVEL", "")
 	v.SetDefault("LINKO_LOG_FILE", "")
@@ -137,11 +135,11 @@ func Load(args []string) (Config, error) {
 		"DB_CONN_MAX_LIFETIME",
 		"SHUTDOWN_TIMEOUT",
 		"SHUTDOWN_DRAIN_DELAY",
-		"NEW_RELIC_LICENSE_KEY",
-		"NEW_RELIC_APP_NAME",
-		"NEW_RELIC_APP_LOG_FORWARDING_ENABLED",
-		"NEW_RELIC_AI_MONITORING_ENABLED",
-		"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED",
+		"OTEL_SERVICE_NAME",
+		"OTEL_EXPORTER_OTLP_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_HEADERS",
+		"OTEL_LOG_FORWARDING_ENABLED",
+		"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
 		"ENV",
 		"LOG_LEVEL",
 		"LINKO_LOG_FILE",
@@ -208,6 +206,49 @@ func (c Config) DatabaseURL() string {
 	return u.String()
 }
 
+// OTLPHeadersMap parses OTEL_EXPORTER_OTLP_HEADERS ("k1=v1,k2=v2") into a map,
+// applying W3C/OTel percent-decoding on values.
+func (c Config) OTLPHeadersMap() (map[string]string, error) {
+	if c.OTELExporterOTLPHeaders == "" {
+		return nil, nil
+	}
+	headers := make(map[string]string)
+	for pair := range strings.SplitSeq(c.OTELExporterOTLPHeaders, ",") {
+		pair = strings.TrimSpace(pair)
+		if pair == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(pair, "=")
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		if !ok || k == "" {
+			return nil, fmt.Errorf("OTEL_EXPORTER_OTLP_HEADERS entry %q must be key=value", pair)
+		}
+		decoded, err := url.PathUnescape(v)
+		if err != nil {
+			return nil, fmt.Errorf("OTEL_EXPORTER_OTLP_HEADERS invalid percent-encoding for %q: %w", k, err)
+		}
+		headers[k] = decoded
+	}
+	return headers, nil
+}
+
+// EffectiveOTELMetricsTemporality returns the configured metric temporality,
+// auto-selecting "delta" for New Relic OTLP endpoints (*.nr-data.net) and
+// "cumulative" for other backends when unset.
+func (c Config) EffectiveOTELMetricsTemporality() string {
+	if c.OTELMetricsTemporality != "" {
+		return c.OTELMetricsTemporality
+	}
+	if u, err := url.Parse(c.OTELExporterOTLPEndpoint); err == nil {
+		host := strings.ToLower(u.Hostname())
+		if host == "nr-data.net" || strings.HasSuffix(host, ".nr-data.net") {
+			return TemporalityDelta
+		}
+	}
+	return TemporalityCumulative
+}
+
 // Sanitize trims whitespace, normalizes environment/log-level names, and cleans file paths.
 func (c *Config) Sanitize() {
 	c.DBUser = strings.TrimSpace(c.DBUser)
@@ -244,11 +285,13 @@ func (c *Config) Sanitize() {
 		c.Hostname = "unknown"
 	}
 
-	c.NewRelicLicenseKey = strings.TrimSpace(c.NewRelicLicenseKey)
-	c.NewRelicAppName = strings.TrimSpace(c.NewRelicAppName)
-	if c.NewRelicAppName == "" {
-		c.NewRelicAppName = DefaultNewRelicAppName
+	c.OTELServiceName = strings.TrimSpace(c.OTELServiceName)
+	if c.OTELServiceName == "" {
+		c.OTELServiceName = DefaultOTELServiceName
 	}
+	c.OTELExporterOTLPEndpoint = strings.TrimSpace(c.OTELExporterOTLPEndpoint)
+	c.OTELExporterOTLPHeaders = strings.TrimSpace(c.OTELExporterOTLPHeaders)
+	c.OTELMetricsTemporality = strings.ToLower(strings.TrimSpace(c.OTELMetricsTemporality))
 }
 
 // Validate checks all configuration fields and joins any validation errors.
@@ -316,27 +359,32 @@ func (c Config) Validate() error {
 		errs = append(errs, fmt.Errorf("SHUTDOWN_DRAIN_DELAY (%s) must be less than SHUTDOWN_TIMEOUT (%s)", c.ShutdownDrainDelay, c.ShutdownTimeout))
 	}
 
-	if c.NewRelicLicenseKey != "" {
-		if containsControlChar(c.NewRelicLicenseKey) {
-			errs = append(errs, errors.New("NEW_RELIC_LICENSE_KEY must not contain control characters"))
-		}
-		if len(c.NewRelicLicenseKey) != NewRelicLicenseKeyLength {
-			errs = append(errs, fmt.Errorf("NEW_RELIC_LICENSE_KEY must be %d characters when set, got %d", NewRelicLicenseKeyLength, len(c.NewRelicLicenseKey)))
+	if containsControlChar(c.OTELServiceName) {
+		errs = append(errs, errors.New("OTEL_SERVICE_NAME must not contain control characters"))
+	}
+
+	if c.OTELExporterOTLPEndpoint != "" {
+		if containsControlChar(c.OTELExporterOTLPEndpoint) {
+			errs = append(errs, errors.New("OTEL_EXPORTER_OTLP_ENDPOINT must not contain control characters"))
+		} else if u, err := url.Parse(c.OTELExporterOTLPEndpoint); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			errs = append(errs, fmt.Errorf("OTEL_EXPORTER_OTLP_ENDPOINT must be a valid http:// or https:// URL, got %q", c.OTELExporterOTLPEndpoint))
 		}
 	}
 
-	if containsControlChar(c.NewRelicAppName) {
-		errs = append(errs, errors.New("NEW_RELIC_APP_NAME must not contain control characters"))
-	}
-	if strings.Count(c.NewRelicAppName, ";") >= MaxNewRelicAppNameRollups {
-		errs = append(errs, fmt.Errorf("NEW_RELIC_APP_NAME may contain at most %d rollup application names", MaxNewRelicAppNameRollups))
+	if c.OTELExporterOTLPHeaders != "" {
+		if containsControlChar(c.OTELExporterOTLPHeaders) {
+			errs = append(errs, errors.New("OTEL_EXPORTER_OTLP_HEADERS must not contain control characters"))
+		} else if _, err := c.OTLPHeadersMap(); err != nil {
+			errs = append(errs, err)
+		}
 	}
 
-	if c.NewRelicCustomInsightsEventsMaxSamplesStored < 0 || c.NewRelicCustomInsightsEventsMaxSamplesStored > MaxNewRelicCustomInsightsEventsSamples {
+	if !slices.Contains(allowedTemporalities, c.OTELMetricsTemporality) {
 		errs = append(errs, fmt.Errorf(
-			"NEW_RELIC_CUSTOM_INSIGHTS_EVENTS_MAX_SAMPLES_STORED must be between 0 and %d, got %d",
-			MaxNewRelicCustomInsightsEventsSamples,
-			c.NewRelicCustomInsightsEventsMaxSamplesStored,
+			"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE must be %q or %q when set, got %q",
+			TemporalityDelta,
+			TemporalityCumulative,
+			c.OTELMetricsTemporality,
 		))
 	}
 

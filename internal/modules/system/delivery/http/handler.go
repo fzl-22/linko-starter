@@ -9,9 +9,9 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/adaptor"
-	"github.com/newrelic/go-agent/v3/newrelic"
 
 	"boot.dev/linko/internal/platform/httpserver/middleware"
+	"boot.dev/linko/internal/platform/observability"
 	"boot.dev/linko/web"
 )
 
@@ -69,18 +69,26 @@ func (h *Handler) RegisterRoutes(app *fiber.App) {
 }
 
 func (h *Handler) Index(c fiber.Ctx) error {
-	if txn := newrelic.FromContext(c.Context()); txn != nil {
-		defer txn.StartSegment("handler.index").End()
-	}
+	parentCtx := c.Context()
+	spanCtx, span := observability.StartSpan(parentCtx, "handler.index")
+	c.SetContext(spanCtx)
+	defer func() {
+		span.End()
+		c.SetContext(parentCtx)
+	}()
 
 	c.Set(fiber.HeaderContentType, "text/html")
 	return c.Status(fiber.StatusOK).SendString(web.IndexHTML)
 }
 
 func (h *Handler) Shutdown(c fiber.Ctx) error {
-	if txn := newrelic.FromContext(c.Context()); txn != nil {
-		defer txn.StartSegment("handler.shutdown").End()
-	}
+	parentCtx := c.Context()
+	spanCtx, span := observability.StartSpan(parentCtx, "handler.shutdown")
+	c.SetContext(spanCtx)
+	defer func() {
+		span.End()
+		c.SetContext(parentCtx)
+	}()
 
 	if h.env == "production" {
 		return c.Status(fiber.StatusNotFound).Type("txt", "utf-8").SendString("404 page not found\n")
@@ -94,10 +102,6 @@ func (h *Handler) Shutdown(c fiber.Ctx) error {
 
 // Healthz reports liveness. It returns 200 as long as the process is running.
 func (h *Handler) Healthz(c fiber.Ctx) error {
-	if txn := newrelic.FromContext(c.Context()); txn != nil {
-		txn.Ignore()
-	}
-
 	return c.SendStatus(fiber.StatusOK)
 }
 
@@ -105,10 +109,6 @@ func (h *Handler) Healthz(c fiber.Ctx) error {
 // backing dependency check (such as PostgreSQL PingContext) fails, so load
 // balancers and orchestrators stop routing traffic to unhealthy instances.
 func (h *Handler) Readyz(c fiber.Ctx) error {
-	if txn := newrelic.FromContext(c.Context()); txn != nil {
-		txn.Ignore()
-	}
-
 	if h.ready != nil && !h.ready.Load() {
 		return c.SendStatus(fiber.StatusServiceUnavailable)
 	}

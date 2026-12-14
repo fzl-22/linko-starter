@@ -2,7 +2,8 @@ package http
 
 import (
 	"github.com/gofiber/fiber/v3"
-	"github.com/newrelic/go-agent/v3/newrelic"
+
+	"boot.dev/linko/internal/platform/observability"
 )
 
 type Handler struct {
@@ -20,9 +21,13 @@ func (h *Handler) RegisterRoutes(app *fiber.App) {
 }
 
 func (h *Handler) Login(c fiber.Ctx) error {
-	if txn := newrelic.FromContext(c.Context()); txn != nil {
-		defer txn.StartSegment("handler.login").End()
-	}
+	parentCtx := c.Context()
+	spanCtx, span := observability.StartSpan(parentCtx, "handler.login")
+	c.SetContext(spanCtx)
+	defer func() {
+		span.End()
+		c.SetContext(parentCtx)
+	}()
 
 	return c.Status(fiber.StatusOK).Send(nil)
 }

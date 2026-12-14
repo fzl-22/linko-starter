@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -11,8 +12,11 @@ import (
 	"testing"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/newrelic/go-agent/v3/newrelic"
 	pkgerr "github.com/pkg/errors"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/codes"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"boot.dev/linko/internal/pkg/errattr"
 	"boot.dev/linko/internal/platform/observability"
@@ -36,26 +40,21 @@ func TestRedactIP(t *testing.T) {
 	}
 }
 
-func TestRequestLoggerAndHTTPError(t *testing.T) {
+func TestOTelRequestLoggerAndHTTPError(t *testing.T) {
 	logBuf := &bytes.Buffer{}
 	logger := slog.New(observability.WrapContextHandler(slog.NewJSONHandler(logBuf, nil)))
 
-	nrApp, err := newrelic.NewApplication(
-		newrelic.ConfigAppName("linko-test"),
-		newrelic.ConfigLicense("0123456789abcdef0123456789abcdef01234567"),
-		newrelic.ConfigEnabled(false),
-	)
-	if err != nil {
-		t.Fatalf("newrelic.NewApplication failed: %v", err)
-	}
+	spanRecorder := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(spanRecorder))
+	prevTP := otel.GetTracerProvider()
+	otel.SetTracerProvider(tp)
+	defer func() {
+		otel.SetTracerProvider(prevTP)
+		_ = tp.Shutdown(context.Background())
+	}()
 
 	app := fiber.New()
-	app.Use(func(c fiber.Ctx) error {
-		txn := nrApp.StartTransaction(c.Method() + " " + c.Path())
-		defer txn.End()
-		c.SetContext(newrelic.NewContext(c.Context(), txn))
-		return c.Next()
-	})
+	app.Use(OTel())
 	app.Use(RequestID())
 	app.Use(RequestLogger(logger))
 
@@ -87,7 +86,7 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 		return HTTPError(c, fiber.StatusBadRequest, errors.New("missing url parameter"))
 	})
 
-	// 1. Healthy /healthz and /readyz probes must not spam access logs.
+	// 1. Healthy /healthz and /readyz probes must not spam access logs or spans.
 	if resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/healthz", nil)); err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /healthz status=%d err=%v", resp.StatusCode, err)
 	}
@@ -96,6 +95,9 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 	}
 	if logBuf.Len() != 0 {
 		t.Errorf("expected healthy probes to emit no access logs, got %s", logBuf.String())
+	}
+	if len(spanRecorder.Ended()) != 0 {
+		t.Errorf("expected probes to skip OTel spans, got %d spans", len(spanRecorder.Ended()))
 	}
 
 	// 2. Unhealthy /readyz with a dependency error must be logged at WARN.
@@ -109,7 +111,7 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 	readyErr = nil
 	logBuf.Reset()
 
-	// 3. Normal /api/stats request logs with request_id.
+	// 3. Normal /api/stats request logs with request_id + trace_id + span_id and records an OTel server span.
 	req := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
 	req.Header.Set(RequestIDHeader, "REQ-123")
 	resp, err := app.Test(req)
@@ -122,8 +124,13 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 	if got := resp.Header.Get(RequestIDHeader); got != "REQ-123" {
 		t.Errorf("X-Request-ID = %q, want REQ-123", got)
 	}
-	if !strings.Contains(logBuf.String(), `"request_id":"REQ-123"`) {
-		t.Errorf("expected request_id in log, got %s", logBuf.String())
+	if !strings.Contains(logBuf.String(), `"request_id":"REQ-123"`) || !strings.Contains(logBuf.String(), `"trace_id"`) {
+		t.Errorf("expected request_id and trace_id in log, got %s", logBuf.String())
+	}
+
+	spans := spanRecorder.Ended()
+	if len(spans) != 1 || spans[0].Name() != "GET /api/stats" {
+		t.Fatalf("expected span 'GET /api/stats', got %+v", spans)
 	}
 
 	// 4. Malformed/oversized X-Request-ID is replaced with a fresh safe ID.
@@ -137,7 +144,7 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 		t.Errorf("oversized X-Request-ID not replaced properly, got len=%d", len(got))
 	}
 
-	// 5. Verify 500 masks internal error in response body while logging it.
+	// 5. Verify 500 masks internal error in response body while logging it and recording OTel exception event.
 	logBuf.Reset()
 	resp500, err := app.Test(httptest.NewRequest(http.MethodGet, "/secret", nil))
 	if err != nil {
@@ -149,6 +156,11 @@ func TestRequestLoggerAndHTTPError(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), "db password leaked") {
 		t.Errorf("expected raw error in log context, got %s", logBuf.String())
+	}
+	ended := spanRecorder.Ended()
+	errSpan := ended[len(ended)-1]
+	if errSpan.Status().Code != codes.Error || len(errSpan.Events()) == 0 {
+		t.Errorf("expected 500 span status Error with exception event, got status=%+v events=%+v", errSpan.Status(), errSpan.Events())
 	}
 
 	// 6. Verify 400 preserves original error message.

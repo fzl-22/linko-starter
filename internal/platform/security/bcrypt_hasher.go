@@ -4,9 +4,10 @@ import (
 	"context"
 	"errors"
 
-	"github.com/newrelic/go-agent/v3/newrelic"
 	pkgerr "github.com/pkg/errors"
 	"golang.org/x/crypto/bcrypt"
+
+	"boot.dev/linko/internal/platform/observability"
 )
 
 type BcryptHasher struct{}
@@ -16,9 +17,8 @@ func NewBcryptHasher() *BcryptHasher {
 }
 
 func (h *BcryptHasher) Compare(ctx context.Context, password, encodedHash string) (bool, error) {
-	if txn := newrelic.FromContext(ctx); txn != nil {
-		defer txn.StartSegment("auth.validate_password").End()
-	}
+	_, span := observability.StartSpan(ctx, "auth.validate_password")
+	defer span.End()
 
 	err := bcrypt.CompareHashAndPassword([]byte(encodedHash), []byte(password))
 	if errors.Is(err, bcrypt.ErrMismatchedHashAndPassword) {
